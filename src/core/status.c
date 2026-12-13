@@ -13,13 +13,15 @@ const char *fim_status_message(fim_status status) {
     case FIM_ERR_IN_USE:
         return "in use by another process";
     case FIM_ERR_IS_SYMLINK:
-        return "is a symbolic link (use --follow-symlinks to hash its target)";
+        return "is a symbolic link (use --follow-symlinks to follow it)";
     case FIM_ERR_SYMLINK_LOOP:
         return "too many levels of symbolic links";
     case FIM_ERR_DIRECTORY_LOOP:
         return "link leads back to a directory that contains it";
     case FIM_ERR_IS_DIRECTORY:
         return "is a directory";
+    case FIM_ERR_NOT_DIRECTORY:
+        return "is not a directory";
     case FIM_ERR_SPECIAL_FILE:
         return "is not a regular file";
     case FIM_ERR_UNSUPPORTED_REPARSE:
@@ -30,6 +32,8 @@ const char *fim_status_message(fim_status status) {
         return "in use, may have changed";
     case FIM_ERR_OFFLINE:
         return "cloud placeholder, not downloaded";
+    case FIM_ERR_PSEUDO_FS:
+        return "pseudo-filesystem";
     case FIM_ERR_TOO_MANY_OPEN:
         return "too many open files";
     case FIM_ERR_NAME_TOO_LONG:
@@ -44,6 +48,12 @@ const char *fim_status_message(fim_status status) {
         return "out of memory";
     case FIM_ERR_CRYPTO:
         return "cryptographic library error";
+    case FIM_ERR_EXISTS:
+        return "already exists (use --force to replace it)";
+    case FIM_ERR_BASELINE:
+        return "invalid baseline";
+    case FIM_ERR_INTERRUPTED:
+        return "interrupted";
     }
     return "unknown error";
 }
@@ -53,8 +63,19 @@ int fim_status_exit_code(fim_status status) {
     case FIM_OK:
         return FIM_EXIT_OK;
     case FIM_ERR_USAGE:
+    case FIM_ERR_EXISTS:
         return FIM_EXIT_USAGE;
+    case FIM_ERR_BASELINE:
+        return FIM_EXIT_BASELINE;
     default:
         return FIM_EXIT_IO;
     }
+}
+
+bool fim_status_is_skip(fim_status status) {
+    return status == FIM_ERR_OFFLINE || status == FIM_ERR_PSEUDO_FS;
+}
+
+bool fim_status_is_change(fim_status status) {
+    return status == FIM_ERR_CHANGED || status == FIM_ERR_MAY_HAVE_CHANGED;
 }

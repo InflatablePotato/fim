@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,4 +55,47 @@ fim_status fim_escape_name(const char *name, char **escaped) {
 
     *escaped = buffer;
     return FIM_OK;
+}
+
+/* The label of a result from spec section 4.3, for those that are not plain errors. */
+static const char *status_label(fim_status status) {
+    if (fim_status_is_change(status)) {
+        return "[CHG] ";
+    }
+    return fim_status_is_skip(status) ? "[SKIP] " : "";
+}
+
+void fim_print_error(const char *name, fim_status status) {
+    char *escaped;
+    if (fim_escape_name(name, &escaped) == FIM_OK) {
+        (void)fprintf(stderr, "fim: %s%s: %s\n", status_label(status), escaped,
+                      fim_status_message(status));
+        free(escaped);
+    } else {
+        (void)fprintf(stderr, "fim: %s\n", fim_status_message(status));
+    }
+}
+
+fim_status fim_flush_stdout(void) {
+    return fflush(stdout) == 0 && !ferror(stdout) ? FIM_OK : FIM_ERR_IO;
+}
+
+void fim_print_message(const char *name, const char *message) {
+    char *escaped = NULL;
+    if (name != NULL && fim_escape_name(name, &escaped) == FIM_OK) {
+        (void)fprintf(stderr, "fim: %s: %s\n", escaped, message);
+    } else {
+        (void)fprintf(stderr, "fim: %s\n", message);
+    }
+    free(escaped);
+}
+
+fim_status fim_print_text(const char *text) {
+    char *escaped;
+    fim_status status = fim_escape_name(text, &escaped);
+    if (status == FIM_OK) {
+        (void)fputs(escaped, stdout);
+        free(escaped);
+    }
+    return status;
 }

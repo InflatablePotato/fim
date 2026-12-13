@@ -251,6 +251,54 @@ fim_status fim_path_encode(const char *path, bool utf16, fim_path_text *text) {
     return status;
 }
 
+static fim_status decode_utf16(const unsigned char *bytes, size_t size, char **path) {
+    if (size % 2 != 0) {
+        return FIM_ERR_INVALID_PATH;
+    }
+    uint16_t *units = calloc(size / 2 + 1, sizeof *units);
+    if (units == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    for (size_t i = 0; i < size / 2; i++) {
+        units[i] = (uint16_t)(bytes[2 * i] | (bytes[2 * i + 1] << 8));
+    }
+    fim_status status = fim_path_from_utf16(units, size / 2, path);
+    free(units);
+    return status == FIM_ERR_NAME_ENCODING ? FIM_ERR_INVALID_PATH : status;
+}
+
+fim_status fim_path_decode(const char *base64, bool utf16, char **path) {
+    *path = NULL;
+    unsigned char *bytes;
+    size_t size;
+    fim_status status = fim_base64_decode(base64, &bytes, &size);
+    if (status != FIM_OK) {
+        return status == FIM_ERR_USAGE ? FIM_ERR_INVALID_PATH : status;
+    }
+    char *decoded = NULL;
+    if (utf16) {
+        status = decode_utf16(bytes, size, &decoded);
+        free(bytes);
+    } else {
+        bytes[size] = '\0'; /* the decoder leaves room for it */
+        decoded = (char *)bytes;
+        status = strlen(decoded) == size ? FIM_OK : FIM_ERR_INVALID_PATH;
+    }
+    if (status == FIM_OK && is_valid_utf8(decoded)) {
+        status = FIM_ERR_INVALID_PATH;
+    }
+    if (status != FIM_OK) {
+        free(decoded);
+        return status;
+    }
+    *path = decoded;
+    return FIM_OK;
+}
+
+bool fim_path_is_text(const char *path) {
+    return is_valid_utf8(path);
+}
+
 void fim_path_text_free(fim_path_text *text) {
     free(text->path);
     free(text->path_b64);

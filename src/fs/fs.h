@@ -14,6 +14,7 @@
 #include "core/status.h"
 
 typedef enum {
+    FIM_TYPE_UNKNOWN, /* could not be examined */
     FIM_TYPE_REGULAR,
     FIM_TYPE_DIRECTORY,
     FIM_TYPE_SYMLINK, /* also Windows junctions and other reparse points that act as links */
@@ -21,13 +22,23 @@ typedef enum {
     FIM_TYPE_SOCKET,
     FIM_TYPE_CHAR_DEVICE,
     FIM_TYPE_BLOCK_DEVICE,
-    FIM_TYPE_OTHER
+    FIM_TYPE_OTHER,
+    FIM_TYPE_COUNT
 } fim_file_type;
+
+typedef enum {
+    FIM_PLATFORM_LINUX,
+    FIM_PLATFORM_WINDOWS,
+    FIM_PLATFORM_MACOS,
+    FIM_PLATFORM_COUNT
+} fim_platform;
 
 typedef struct {
     int64_t seconds; /* since 1970-01-01 UTC */
     uint32_t nanoseconds;
 } fim_time;
+
+enum { FIM_SID_TEXT_SIZE = 192 }; /* a Windows security identifier as text has up to 184 */
 
 typedef struct {
     fim_file_type type;
@@ -44,23 +55,35 @@ typedef struct {
     uint32_t uid;
     uint32_t gid;
     bool has_attributes;
-    uint32_t attributes; /* Windows file attributes */
+    uint32_t attributes;               /* Windows file attributes */
+    char owner_sid[FIM_SID_TEXT_SIZE]; /* Windows, set by fim_fs_open_at if requested; or "" */
 } fim_metadata;
 
 typedef struct {
     bool follow_symlinks;
     bool include_offline; /* read files whose content the system must fetch first (Windows) */
+    bool read_owner;      /* also set metadata.owner_sid (Windows) */
+    bool read_xattrs; /* also read the attributes of regular files that fim_fs_xattr_names lists */
 } fim_open_options;
+
+typedef struct {
+    const char *name; /* a constant */
+    unsigned char *value;
+    size_t size;
+} fim_node_xattr;
 
 /* An object that has been classified and, if it is a regular file or directory, opened. */
 typedef struct {
     intptr_t handle;
     bool is_open;
-    bool followed_link;    /* the name is a link, and this is its destination */
-    fim_metadata metadata; /* read from the handle if is_open */
-    char *link_target;     /* text of a link that was not followed; NULL if it has none */
-    bool writers_allowed;  /* Windows: another program had the file open for writing */
-    bool was_offline;      /* reading the file makes the system fetch its content */
+    bool followed_link;     /* the name is a link, and this is its destination */
+    fim_metadata metadata;  /* read from the handle if is_open */
+    char *link_target;      /* text of a link that was not followed; NULL if it has none */
+    bool writers_allowed;   /* Windows: another program had the file open for writing */
+    bool was_offline;       /* reading the file makes the system fetch its content */
+    bool has_xattrs;        /* it was asked for its attributes; clear if it cannot have any */
+    fim_node_xattr *xattrs; /* those that are set, sorted by name */
+    size_t xattr_count;
 } fim_node;
 
 /*
@@ -70,7 +93,15 @@ typedef struct {
  *
  * The object is looked up once to find its type and again to open it. If the opened object is not
  * the one that was classified, returns FIM_ERR_CHANGED. A cloud placeholder is not opened for
- * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE.
+ * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE. A regular
+ * file on a Linux pseudo-filesystem (proc, sysfs, tracefs and others, spec section 5.2) is not
+ * opened either: FIM_ERR_PSEUDO_FS.
+ *
+ * Attributes are read through the handle that the content is read from. If that fails, opening
+ * fails, unless the filesystem does not support them: then node->has_xattrs is clear.
+ *
+ * On failure the node is not open and needs no fim_fs_close. If the object could be examined before
+ * the failure, node->metadata describes it; otherwise its type is FIM_TYPE_UNKNOWN.
  *
  * On Windows nobody can write to, rename or delete a file while the node is open, unless
  * node->writers_allowed is set. On success the caller calls fim_fs_close.
@@ -98,6 +129,8 @@ typedef struct {
     char *name;
     bool is_directory; /* as fim_fs_open_at would classify it; false if it cannot tell */
     bool is_offline;   /* a cloud placeholder; some can be recognised only before opening them */
+    uint64_t size;     /* this and the next are set only for a placeholder */
+    fim_time modified;
 } fim_dir_entry;
 
 typedef struct {
@@ -111,6 +144,43 @@ typedef struct {
  */
 fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list);
 void fim_fs_list_free(fim_dir_list *list);
+
+/*
+ * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
+ * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
+ * exists and replace is not set. On success the caller calls fim_output_close.
+ *
+ * If path names an existing file in another spelling, such as "A" for "a" where case does not
+ * matter, the file keeps the name that it has.
+ */
+typedef struct fim_output fim_output;
+
+fim_status fim_output_open(const char *path, bool replace, fim_output **output);
+
+/* The open directory that will contain the file. */
+const fim_node *fim_output_directory(const fim_output *output);
+
+/* The name that the file will have in that directory. The caller frees *name. */
+fim_status fim_output_name(const fim_output *output, char **name);
+
+/*
+ * Writes data to a temporary file, flushes it to the disk and gives it its name. If that fails, a
+ * file that already had the name is unchanged and nothing is left behind. Returns FIM_ERR_EXISTS if
+ * such a file has appeared since fim_output_open and replace was not set. Only the owner can read
+ * the file on POSIX; on Windows it inherits the permissions of the directory.
+ */
+fim_status fim_output_commit(fim_output *output, const void *data, size_t size);
+
+/* Accepts NULL. */
+void fim_output_close(fim_output *output);
+
+fim_platform fim_fs_platform(void);
+
+/* The extended attributes that FIM reads on this platform, in ascending order. */
+const char *const *fim_fs_xattr_names(size_t *count);
+
+/* The name of this computer. The caller frees *name. */
+fim_status fim_fs_host_name(char **name);
 
 /*
  * Prepares the process and replaces main's arguments with a form usable as paths by this

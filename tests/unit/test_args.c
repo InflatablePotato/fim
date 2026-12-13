@@ -80,6 +80,61 @@ static void test_hash_traversal_options(void) {
     check_usage_error(PARSE("hash", "--exclude=", "one"), "invalid exclusion pattern", "");
 }
 
+static void test_max_depth(void) {
+    CHECK(PARSE("hash", "one") == FIM_OK && args.max_depth == 0);
+    CHECK(PARSE("hash", "--max-depth", "7", "one") == FIM_OK && args.max_depth == 7);
+    CHECK(PARSE("hash", "--max-depth=4294967295", "one") == FIM_OK && args.max_depth == UINT32_MAX);
+    static char *const invalid[] = {
+        "", "0", "-1", "+1", " 1", "1 ", "0x1", "4294967296", "99999999999999999999999999"};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+        check_usage_error(PARSE("hash", "--max-depth", invalid[i], "one"),
+                          "invalid depth (must be a number from 1)", invalid[i]);
+    }
+    check_usage_error(PARSE("hash", "one", "--max-depth"), "missing value for option",
+                      "--max-depth");
+}
+
+static void test_baseline_commands(void) {
+    CHECK(PARSE("init", "dir", "-o", "x.fim") == FIM_OK && args.command == FIM_COMMAND_INIT);
+    CHECK_STR(args.output, "x.fim");
+    CHECK_STR(args.files[0], "dir");
+    CHECK(!args.force && !args.algorithm_given);
+    CHECK(PARSE("init", "--output=x.fim", "--force", "-a", "sha512", "-e", "*.log",
+                "--exclude-icase", "--follow-symlinks", "--cross-mounts", "--include-offline",
+                "--max-depth", "2", "dir") == FIM_OK);
+    CHECK(args.force && args.algorithm_given && args.algorithm == FIM_ALG_SHA512);
+    CHECK(args.exclude_count == 1 && args.exclude_ignore_case && args.follow_symlinks &&
+          args.cross_mounts && args.include_offline && args.max_depth == 2);
+    check_usage_error(PARSE("init", "dir"), "no output file given (use --output)", NULL);
+    check_usage_error(PARSE("init", "-o", "x"), "no directory given", NULL);
+    check_usage_error(PARSE("init", "-o", "x", "a", "b"), "unexpected argument", "b");
+    check_usage_error(PARSE("init", "-b", "x", "a"), "option not accepted by this command", "-b");
+
+    CHECK(PARSE("scan", "-b", "x.fim", "--target", "dir", "-e", "a", "--exclude-icase", "-a",
+                "sha256") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_SCAN && args.algorithm_given && args.exclude_count == 1);
+    CHECK_STR(args.baseline, "x.fim");
+    CHECK_STR(args.target, "dir");
+    check_usage_error(PARSE("scan"), "no baseline given (use --baseline)", NULL);
+    check_usage_error(PARSE("scan", "-b", "x", "dir"), "unexpected argument", "dir");
+    check_usage_error(PARSE("scan", "-b", "x", "--force"), "option not accepted by this command",
+                      "--force");
+    static char *const recorded[] = {"--follow-symlinks", "--cross-mounts", "--include-offline"};
+    for (size_t i = 0; i < sizeof recorded / sizeof recorded[0]; i++) {
+        check_usage_error(PARSE("scan", "-b", "x", recorded[i]),
+                          "option is taken from the baseline", recorded[i]);
+    }
+    check_usage_error(PARSE("scan", "-b", "x", "--max-depth=1"),
+                      "option is taken from the baseline", "--max-depth=1");
+
+    CHECK(PARSE("info", "x.fim") == FIM_OK && args.command == FIM_COMMAND_INFO);
+    CHECK_STR(args.baseline, "x.fim");
+    check_usage_error(PARSE("info"), "no baseline given", NULL);
+    check_usage_error(PARSE("info", "x", "y"), "unexpected argument", "y");
+    check_usage_error(PARSE("hash", "--force", "x"), "option not accepted by this command",
+                      "--force");
+}
+
 static void test_hash_errors(void) {
     check_usage_error(PARSE("hash"), "no files given", NULL);
     check_usage_error(PARSE("hash", "--"), "no files given", NULL);
@@ -98,6 +153,8 @@ int main(void) {
     test_commands();
     test_hash();
     test_hash_traversal_options();
+    test_max_depth();
+    test_baseline_commands();
     test_hash_errors();
     fim_args_free(&args);
     return TEST_RESULT();

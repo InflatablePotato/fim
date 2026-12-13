@@ -4,17 +4,23 @@
 #include "fs/fs.h"
 
 #include <limits.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
 #include <windows.h>
 
+#include <aclapi.h>
+#include <crtdbg.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <winioctl.h>
 #include <winternl.h>
 
 #include "core/path.h"
+#include "crypto/random.h"
 
 /* A file whose content is not stored locally, so that reading it starts a download. Windows shows
  * RECALL_ON_OPEN only in directory listings. */
@@ -134,6 +140,7 @@ static fim_status to_long_path(const char *path, wchar_t **long_path) {
 
 typedef enum {
     OPEN_PROBE,       /* attributes only */
+    OPEN_OWNER,       /* security information only */
     OPEN_FILE,        /* content, while nobody can write to, rename or delete the file */
     OPEN_FILE_SHARED, /* content, whatever others do */
     OPEN_DIRECTORY
@@ -154,6 +161,8 @@ static DWORD access_for(open_purpose purpose) {
         return FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     case OPEN_DIRECTORY:
         return FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    case OPEN_OWNER:
+        return READ_CONTROL | SYNCHRONIZE;
     default:
         return FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     }
@@ -411,12 +420,48 @@ static fim_status read_link(HANDLE handle, char **target) {
 }
 
 /*
+ * Reads the owner of an open object. The right to do so is separate from the right to read, so this
+ * uses a second handle and is allowed to fail: the owner is then unknown.
+ */
+static void read_owner(HANDLE object, char owner[FIM_SID_TEXT_SIZE]) {
+    HANDLE handle;
+    /* An empty name relative to an object is the object itself. */
+    if (open_child(object, L"", 0, OPEN_OWNER, false, &handle) != FIM_OK) {
+        return;
+    }
+    PSID sid = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &sid, NULL, NULL, NULL,
+                        &descriptor) == ERROR_SUCCESS) {
+        wchar_t *text;
+        if (sid != NULL && ConvertSidToStringSidW(sid, &text)) {
+            size_t length = wcslen(text); /* only ASCII characters */
+            for (size_t i = 0; length < FIM_SID_TEXT_SIZE && i <= length; i++) {
+                owner[i] = (char)text[i];
+            }
+            (void)LocalFree(text);
+        }
+        (void)LocalFree(descriptor);
+    }
+    (void)CloseHandle(handle);
+}
+
+/* A cloud placeholder that will not be read is left alone, because any open could fetch it. */
+static void add_owner(HANDLE handle, const fim_open_options *options, fim_metadata *metadata) {
+    bool leave = !options->include_offline && (metadata->attributes & OFFLINE_ATTRIBUTES) != 0;
+    if (options->read_owner && !leave) {
+        read_owner(handle, metadata->owner_sid);
+    }
+}
+
+/*
  * Looks at a name through a handle that cannot read content. *is_link tells whether the name
  * itself is a link. link_target may be NULL; otherwise it receives the text of a link that is not
- * followed.
+ * followed. The owner is read here and not after opening, because that can fail.
  */
-static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata *metadata,
-                        bool *is_link, char **link_target) {
+static fim_status probe(const lookup *target, const fim_open_options *options,
+                        fim_metadata *metadata, bool *is_link, char **link_target) {
+    bool follow_symlinks = options->follow_symlinks;
     HANDLE handle;
     fim_status status = lookup_open(target, OPEN_PROBE, false, &handle);
     if (status != FIM_OK) {
@@ -427,14 +472,21 @@ static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata
     if (*is_link && !follow_symlinks && link_target != NULL) {
         status = read_link(handle, link_target);
     }
+    if (status == FIM_OK && !(*is_link && follow_symlinks)) {
+        add_owner(handle, options, metadata);
+    }
     (void)CloseHandle(handle);
     if (!*is_link || !follow_symlinks) {
         return status;
     }
 
+    *metadata = (fim_metadata){0}; /* what the link leads to is still unknown */
     status = lookup_open(target, OPEN_PROBE, true, &handle);
     if (status == FIM_OK) {
         status = read_metadata(handle, metadata);
+        if (status == FIM_OK) {
+            add_owner(handle, options, metadata);
+        }
         (void)CloseHandle(handle);
     }
     return status;
@@ -470,6 +522,7 @@ static fim_status open_content(const lookup *target, fim_node *node) {
         (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
         return status;
     }
+    memcpy(actual.owner_sid, node->metadata.owner_sid, sizeof actual.owner_sid);
     node->metadata = actual;
     node->handle = (intptr_t)handle;
     node->is_open = true;
@@ -517,8 +570,7 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         return FIM_ERR_OFFLINE;
     }
     bool is_link;
-    status =
-        probe(&target, options->follow_symlinks, &node->metadata, &is_link, &node->link_target);
+    status = probe(&target, options, &node->metadata, &is_link, &node->link_target);
     if (status == FIM_OK && node->metadata.type == FIM_TYPE_REGULAR) {
         node->was_offline = (node->metadata.attributes & OFFLINE_ATTRIBUTES) != 0;
         if (node->was_offline && !options->include_offline) {
@@ -532,6 +584,9 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         }
     }
     free(target.text);
+    if (status != FIM_OK) {
+        (void)fim_fs_close(node); /* keeps node->metadata; the first error is the useful one */
+    }
     return status;
 }
 
@@ -633,7 +688,8 @@ static bool entry_is_directory(const fim_node *directory, const FILE_FULL_DIR_IN
     fim_metadata metadata;
     bool is_link;
     bool result = lookup_init(directory, name, &target) == FIM_OK &&
-                  probe(&target, true, &metadata, &is_link, NULL) == FIM_OK &&
+                  probe(&target, &(fim_open_options){.follow_symlinks = true}, &metadata, &is_link,
+                        NULL) == FIM_OK &&
                   metadata.type == FIM_TYPE_DIRECTORY;
     free(target.text);
     return result;
@@ -663,11 +719,16 @@ static fim_status append_entry(const fim_node *directory, const FILE_FULL_DIR_IN
     if (status != FIM_OK) {
         return status;
     }
-    list->entries[list->count++] = (fim_dir_entry){
+    fim_dir_entry *entry = &list->entries[list->count++];
+    *entry = (fim_dir_entry){
         .name = name,
         .is_directory = entry_is_directory(directory, info, name, follow_symlinks),
         .is_offline = is_offline_file(info->FileAttributes, info->EaSize),
     };
+    if (entry->is_offline) {
+        entry->size = (uint64_t)info->EndOfFile.QuadPart;
+        entry->modified = time_from_ticks(info->LastWriteTime.QuadPart);
+    }
     return FIM_OK;
 }
 
@@ -717,6 +778,229 @@ void fim_fs_list_free(fim_dir_list *list) {
     *list = (fim_dir_list){0};
 }
 
+struct fim_output {
+    fim_node directory;
+    wchar_t *path;      /* of the file, with the long-path prefix */
+    size_t name_offset; /* of the name in path */
+    bool replace;
+};
+
+static fim_status create_temporary(const fim_output *output, HANDLE *handle) {
+    *handle = INVALID_HANDLE_VALUE;
+    uint64_t number;
+    fim_status status = fim_random_bytes(&number, sizeof number);
+    if (status != FIM_OK) {
+        return status;
+    }
+    enum { NAME_ROOM = 32 };
+    wchar_t *path = calloc(output->name_offset + NAME_ROOM, sizeof *path);
+    if (path == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    memcpy(path, output->path, output->name_offset * sizeof *path);
+    (void)swprintf(path + output->name_offset, NAME_ROOM, L".fim-%016llx.tmp",
+                   (unsigned long long)number);
+    *handle =
+        CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*handle == INVALID_HANDLE_VALUE) {
+        status = status_from_win32(GetLastError());
+    }
+    free(path);
+    return status;
+}
+
+/* Deletes an open file when its handle is closed. */
+static fim_status delete_on_close(HANDLE handle) {
+    FILE_DISPOSITION_INFO info = {.DeleteFile = TRUE};
+    return SetFileInformationByHandle(handle, FileDispositionInfo, &info, sizeof info)
+               ? FIM_OK
+               : status_from_win32(GetLastError());
+}
+
+/* Replaces the name in output->path, which exists, with the name as the directory stores it. */
+static fim_status use_stored_name(fim_output *output) {
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW(output->path, &found); /* the name contains no wildcards */
+    if (search == INVALID_HANDLE_VALUE) {
+        return status_from_win32(GetLastError());
+    }
+    (void)FindClose(search);
+    size_t length = wcslen(found.cFileName);
+    wchar_t *path = calloc(output->name_offset + length + 1, sizeof *path);
+    if (path == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    memcpy(path, output->path, output->name_offset * sizeof *path);
+    memcpy(path + output->name_offset, found.cFileName, length * sizeof *path);
+    free(output->path);
+    output->path = path;
+    return FIM_OK;
+}
+
+static fim_status check_output(fim_output *output) {
+    if (output->directory.metadata.type != FIM_TYPE_DIRECTORY) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    DWORD attributes = GetFileAttributesW(output->path);
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            return FIM_ERR_IS_DIRECTORY;
+        }
+        if (!output->replace) {
+            return FIM_ERR_EXISTS;
+        }
+        fim_status status = use_stored_name(output);
+        if (status != FIM_OK) {
+            return status;
+        }
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return status_from_win32(GetLastError());
+    }
+    /* Better to find out now than after hashing for hours. */
+    HANDLE handle;
+    fim_status status = create_temporary(output, &handle);
+    if (status == FIM_OK) {
+        status = delete_on_close(handle);
+        (void)CloseHandle(handle);
+    }
+    return status;
+}
+
+/* Fills in the path, and opens the directory that contains it. */
+static fim_status open_output_directory(const char *path, fim_output *output) {
+    fim_status status = to_long_path(path, &output->path);
+    if (status != FIM_OK) {
+        return status;
+    }
+    wchar_t *slash = wcsrchr(output->path, L'\\');
+    /* A colon would name an alternate data stream. Devices such as NUL have no directory. */
+    if (slash == NULL || slash[1] == L'\0' || wcspbrk(slash + 1, L":*?") != NULL ||
+        wcsncmp(output->path, L"\\\\.\\", 4) == 0) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    output->name_offset = (size_t)(slash + 1 - output->path);
+    char *directory;
+    status = from_wide(output->path, output->name_offset, &directory);
+    if (status == FIM_OK) {
+        status = fim_fs_open_at(NULL, directory, &(fim_open_options){.follow_symlinks = true},
+                                &output->directory);
+        free(directory);
+    }
+    return status;
+}
+
+fim_status fim_output_open(const char *path, bool replace, fim_output **output) {
+    *output = NULL;
+    fim_output *result = calloc(1, sizeof *result);
+    if (result == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    result->replace = replace;
+    fim_status status = open_output_directory(path, result);
+    if (status == FIM_OK) {
+        status = check_output(result);
+    }
+    if (status != FIM_OK) {
+        fim_output_close(result);
+        return status;
+    }
+    *output = result;
+    return FIM_OK;
+}
+
+const fim_node *fim_output_directory(const fim_output *output) {
+    return &output->directory;
+}
+
+fim_status fim_output_name(const fim_output *output, char **name) {
+    const wchar_t *start = output->path + output->name_offset;
+    return from_wide(start, wcslen(start), name);
+}
+
+static fim_status write_all(HANDLE handle, const unsigned char *data, size_t size) {
+    while (size > 0) {
+        DWORD request = size < (size_t)1 << 30 ? (DWORD)size : (DWORD)1 << 30;
+        DWORD written = 0;
+        if (!WriteFile(handle, data, request, &written, NULL)) {
+            return status_from_win32(GetLastError());
+        }
+        data += written;
+        size -= written;
+    }
+    return FlushFileBuffers(handle) ? FIM_OK : status_from_win32(GetLastError());
+}
+
+/* Renames through the handle, so that it is certainly the file that was written. */
+static fim_status rename_file(HANDLE handle, const wchar_t *path, bool replace) {
+    size_t length = wcslen(path) * sizeof(wchar_t);
+    size_t size = sizeof(FILE_RENAME_INFO) + length;
+    if (size > MAXDWORD) {
+        return FIM_ERR_NAME_TOO_LONG;
+    }
+    FILE_RENAME_INFO *info = calloc(1, size);
+    if (info == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    info->ReplaceIfExists = replace;
+    info->FileNameLength = (DWORD)length;
+    memcpy(info->FileName, path, length);
+    fim_status status = FIM_OK;
+    if (!SetFileInformationByHandle(handle, FileRenameInfo, info, (DWORD)size)) {
+        DWORD error = GetLastError();
+        bool exists = error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS;
+        status = exists ? FIM_ERR_EXISTS : status_from_win32(error);
+    }
+    free(info);
+    return status;
+}
+
+fim_status fim_output_commit(fim_output *output, const void *data, size_t size) {
+    HANDLE handle;
+    fim_status status = create_temporary(output, &handle);
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = write_all(handle, data, size);
+    if (status == FIM_OK) {
+        status = rename_file(handle, output->path, output->replace);
+    }
+    if (status != FIM_OK) {
+        (void)delete_on_close(handle); /* the first error is the useful one */
+    }
+    if (!CloseHandle(handle) && status == FIM_OK) {
+        status = status_from_win32(GetLastError());
+    }
+    return status;
+}
+
+void fim_output_close(fim_output *output) {
+    if (output == NULL) {
+        return;
+    }
+    (void)fim_fs_close(&output->directory); /* only a directory, so nothing can be lost */
+    free(output->path);
+    free(output);
+}
+
+fim_platform fim_fs_platform(void) {
+    return FIM_PLATFORM_WINDOWS;
+}
+
+const char *const *fim_fs_xattr_names(size_t *count) {
+    *count = 0;
+    return NULL;
+}
+
+fim_status fim_fs_host_name(char **name) {
+    *name = NULL;
+    wchar_t buffer[256];
+    DWORD size = sizeof buffer / sizeof buffer[0];
+    if (!GetComputerNameExW(ComputerNameDnsHostname, buffer, &size)) {
+        return status_from_win32(GetLastError());
+    }
+    return from_wide(buffer, size, name);
+}
+
 /*
  * Opening a directory by path needs FILE_FLAG_BACKUP_SEMANTICS, which also bypasses permissions if
  * backup privilege is enabled, as some shells do for administrators. Disabling it in this process
@@ -756,7 +1040,20 @@ static void expose_placeholders(void) {
     }
 }
 
+/* Debug builds report memory errors in a dialog, which blocks a program that nobody is watching. */
+static void report_errors_as_text(void) {
+#ifdef _DEBUG
+    static const int types[] = {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT};
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+        (void)_CrtSetReportMode(types[i], _CRTDBG_MODE_FILE);
+        (void)_CrtSetReportFile(types[i], _CRTDBG_FILE_STDERR);
+    }
+    (void)_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+}
+
 fim_status fim_fs_init(int *argc, char ***argv) {
+    report_errors_as_text();
     expose_placeholders();
     fim_status status = disable_backup_privilege();
     if (status != FIM_OK) {

@@ -1,3 +1,6 @@
+#ifdef __linux__
+#define _GNU_SOURCE /* renameat2 and O_PATH */
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #ifdef __APPLE__
@@ -14,12 +17,20 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <sys/attr.h>
 #include <sys/param.h>
 #endif
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#include <sys/xattr.h>
+#endif
+
+#include "crypto/random.h"
 
 static fim_status status_from_errno(int error) {
     switch (error) {
@@ -142,6 +153,144 @@ static bool same_object(const struct stat *a, const struct stat *b) {
            (a->st_mode & S_IFMT) == (b->st_mode & S_IFMT);
 }
 
+#ifdef __linux__
+#define FIM_CONFIGFS_MAGIC 0x62656570 /* not in linux/magic.h */
+#endif
+
+/*
+ * The kernel or the firmware generates the content of these files when they are read, so a digest
+ * means nothing. Reading some of them has side effects: trace_pipe in tracefs consumes the trace.
+ * Asking about an open file, not a path, also covers followed links and mounts of single files.
+ */
+static fim_status check_filesystem(int fd) {
+#ifdef __linux__
+    struct statfs info;
+    int result;
+    do {
+        result = fstatfs(fd, &info);
+    } while (result != 0 && errno == EINTR);
+    if (result != 0) {
+        return status_from_errno(errno);
+    }
+    switch ((uint32_t)info.f_type) { /* its type differs between architectures */
+    case PROC_SUPER_MAGIC:
+    case SYSFS_MAGIC:
+    case DEBUGFS_MAGIC:
+    case CGROUP_SUPER_MAGIC:
+    case CGROUP2_SUPER_MAGIC:
+    case TRACEFS_MAGIC:
+    case SECURITYFS_MAGIC:
+    case FIM_CONFIGFS_MAGIC:
+    case BPF_FS_MAGIC:
+    case PSTOREFS_MAGIC:
+    case EFIVARFS_MAGIC:
+        return FIM_ERR_PSEUDO_FS;
+    default:
+        return FIM_OK;
+    }
+#else
+    (void)fd;
+    return FIM_OK;
+#endif
+}
+
+/*
+ * Checks a file before it is opened, because on these filesystems opening can fail (bpf) or have an
+ * effect of its own. O_PATH finds the file without opening it. A failure here is left for the real
+ * open to report; that also checks again, in case the file is replaced in between.
+ */
+static bool is_pseudo_file(int dir, const char *name, bool follow_symlinks) {
+#ifdef __linux__
+    int fd;
+    do {
+        fd = openat(dir, name, O_PATH | O_CLOEXEC | (follow_symlinks ? 0 : O_NOFOLLOW));
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return false;
+    }
+    bool is_pseudo = check_filesystem(fd) == FIM_ERR_PSEUDO_FS;
+    (void)close(fd); /* only a reference, so nothing can be lost */
+    return is_pseudo;
+#else
+    (void)dir;
+    (void)name;
+    (void)follow_symlinks;
+    return false;
+#endif
+}
+
+static void free_xattrs(fim_node *node) {
+    for (size_t i = 0; i < node->xattr_count; i++) {
+        free(node->xattrs[i].value);
+    }
+    free(node->xattrs);
+    node->xattrs = NULL;
+    node->xattr_count = 0;
+    node->has_xattrs = false;
+}
+
+#ifdef __linux__
+static const char *const xattr_names[] = {"security.capability"}; /* in ascending order */
+
+/* Reads one attribute of an open file. Leaves errno set if it returns -1. */
+static ssize_t read_xattr(int fd, const char *name, unsigned char **value) {
+    enum { MOST = 65536 }; /* XATTR_SIZE_MAX of the kernel */
+    for (size_t capacity = 256; capacity <= MOST; capacity *= 2) {
+        unsigned char *buffer = malloc(capacity);
+        if (buffer == NULL) {
+            errno = ENOMEM;
+            return -1;
+        }
+        ssize_t size = fgetxattr(fd, name, buffer, capacity);
+        if (size >= 0) {
+            *value = buffer;
+            return size;
+        }
+        int error = errno;
+        free(buffer);
+        errno = error;
+        if (error != ERANGE) { /* otherwise try again with more room */
+            return -1;
+        }
+    }
+    return -1;
+}
+#endif
+
+/*
+ * Reads the attributes through the content handle, so that they belong to the file that is hashed.
+ * Setting one later moves the change time, which is compared after hashing.
+ */
+static fim_status read_xattrs(int fd, fim_node *node) {
+#ifdef __linux__
+    size_t count = sizeof xattr_names / sizeof xattr_names[0];
+    node->xattrs = calloc(count, sizeof *node->xattrs);
+    if (node->xattrs == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    node->has_xattrs = true;
+    for (size_t i = 0; i < count; i++) {
+        unsigned char *value = NULL;
+        ssize_t size = read_xattr(fd, xattr_names[i], &value);
+        if (size >= 0) {
+            node->xattrs[node->xattr_count++] =
+                (fim_node_xattr){.name = xattr_names[i], .value = value, .size = (size_t)size};
+        } else if (errno == ENOTSUP) { /* the filesystem has none, so nothing is known */
+            free_xattrs(node);
+            return FIM_OK;
+        } else if (errno != ENODATA) { /* that one means that it is not set */
+            fim_status status = status_from_errno(errno);
+            free_xattrs(node);
+            return status;
+        }
+    }
+#else
+    (void)fd;
+    (void)node;
+#endif
+    return FIM_OK;
+}
+
 fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node) {
     *node = (fim_node){.handle = -1};
@@ -160,6 +309,10 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
     }
     if (node->metadata.type != FIM_TYPE_REGULAR && node->metadata.type != FIM_TYPE_DIRECTORY) {
         return FIM_OK;
+    }
+
+    if (node->metadata.type == FIM_TYPE_REGULAR && is_pseudo_file(dir, name, node->followed_link)) {
+        return FIM_ERR_PSEUDO_FS;
     }
 
     /* If a FIFO or terminal takes the file's place now, O_NONBLOCK and O_NOCTTY make opening it
@@ -183,12 +336,19 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         status = status_from_errno(errno);
     } else if (!same_object(&expected, &actual)) {
         status = FIM_ERR_CHANGED;
+    } else {
+        node->metadata = metadata_from_stat(&actual);
+        if (node->metadata.type == FIM_TYPE_REGULAR) {
+            status = check_filesystem(fd);
+            if (status == FIM_OK && options->read_xattrs) {
+                status = read_xattrs(fd, node);
+            }
+        }
     }
     if (status != FIM_OK) {
         (void)close(fd); /* nothing was read; the first error is the useful one */
         return status;
     }
-    node->metadata = metadata_from_stat(&actual);
     node->handle = fd;
     node->is_open = true;
     return FIM_OK;
@@ -276,6 +436,7 @@ fim_status fim_fs_handle_path(const fim_node *node, char **path) {
 #endif
 
 fim_status fim_fs_close(fim_node *node) {
+    free_xattrs(node);
     free(node->link_target);
     node->link_target = NULL;
     if (!node->is_open) {
@@ -367,6 +528,255 @@ void fim_fs_list_free(fim_dir_list *list) {
     }
     free(list->entries);
     *list = (fim_dir_list){0};
+}
+
+struct fim_output {
+    fim_node directory;
+    char *name;
+    bool replace;
+};
+
+/* Splits a path into the directory to open, which the caller frees, and the name of the file. */
+static fim_status split_path(const char *path, char **directory, const char **name) {
+    const char *slash = strrchr(path, '/');
+    *name = slash == NULL ? path : slash + 1;
+    if (**name == '\0' || strcmp(*name, ".") == 0 || strcmp(*name, "..") == 0) {
+        return path[0] == '\0' ? FIM_ERR_NOT_FOUND : FIM_ERR_IS_DIRECTORY;
+    }
+    /* Keeps the slash, so that "/file" gives "/". */
+    *directory = slash == NULL ? strdup(".") : strndup(path, (size_t)(*name - path));
+    return *directory == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+}
+
+static fim_status create_temporary(int dir, char name[32], int *fd) {
+    uint64_t number;
+    fim_status status = fim_random_bytes(&number, sizeof number);
+    if (status != FIM_OK) {
+        return status;
+    }
+    (void)snprintf(name, 32, ".fim-%016llx.tmp", (unsigned long long)number);
+    do {
+        *fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    } while (*fd < 0 && errno == EINTR);
+    return *fd < 0 ? status_from_errno(errno) : FIM_OK;
+}
+
+/* Replaces output->name, which exists, with the name as it is stored in the directory. */
+static fim_status use_stored_name(fim_output *output) {
+#ifdef __APPLE__
+    struct attrlist wanted = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_NAME};
+    struct {
+        uint32_t size;
+        attrreference_t name; /* says where in this structure the text is */
+        char text[1024];
+    } result;
+    if (getattrlistat((int)output->directory.handle, output->name, &wanted, &result, sizeof result,
+                      FSOPT_NOFOLLOW) != 0) {
+        return status_from_errno(errno);
+    }
+    char *name = strdup((const char *)&result.name + result.name.attr_dataoffset);
+    if (name == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    free(output->name);
+    output->name = name;
+#else
+    (void)output; /* names are compared exactly */
+#endif
+    return FIM_OK;
+}
+
+static fim_status check_output(fim_output *output) {
+    int dir = (int)output->directory.handle;
+    if (output->directory.metadata.type != FIM_TYPE_DIRECTORY) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    struct stat info;
+    if (fstatat(dir, output->name, &info, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISDIR(info.st_mode)) {
+            return FIM_ERR_IS_DIRECTORY;
+        }
+        if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
+            return FIM_ERR_SPECIAL_FILE; /* replacing /dev/null would break the system */
+        }
+        if (!output->replace) {
+            return FIM_ERR_EXISTS;
+        }
+        fim_status status = use_stored_name(output);
+        if (status != FIM_OK) {
+            return status;
+        }
+    } else if (errno != ENOENT) {
+        return status_from_errno(errno);
+    }
+    /* Better to find out now than after hashing for hours. */
+    char name[32];
+    int fd;
+    fim_status status = create_temporary(dir, name, &fd);
+    if (status == FIM_OK) {
+        (void)close(fd);
+        status = unlinkat(dir, name, 0) == 0 ? FIM_OK : status_from_errno(errno);
+    }
+    return status;
+}
+
+fim_status fim_output_open(const char *path, bool replace, fim_output **output) {
+    *output = NULL;
+    char *directory = NULL;
+    const char *name;
+    fim_status status = split_path(path, &directory, &name);
+    if (status != FIM_OK) {
+        return status;
+    }
+    fim_output *result = calloc(1, sizeof *result);
+    if (result == NULL) {
+        free(directory);
+        return FIM_ERR_NO_MEMORY;
+    }
+    result->replace = replace;
+    result->name = strdup(name);
+    status = result->name == NULL
+                 ? FIM_ERR_NO_MEMORY
+                 : fim_fs_open_at(NULL, directory, &(fim_open_options){.follow_symlinks = true},
+                                  &result->directory);
+    free(directory);
+    if (status == FIM_OK) {
+        status = check_output(result);
+    }
+    if (status != FIM_OK) {
+        fim_output_close(result);
+        return status;
+    }
+    *output = result;
+    return FIM_OK;
+}
+
+const fim_node *fim_output_directory(const fim_output *output) {
+    return &output->directory;
+}
+
+fim_status fim_output_name(const fim_output *output, char **name) {
+    *name = strdup(output->name);
+    return *name == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+}
+
+static fim_status write_all(int fd, const unsigned char *data, size_t size) {
+    while (size > 0) {
+        /* macOS rejects requests of 2 GiB or more. */
+        size_t request = size < (size_t)1 << 30 ? size : (size_t)1 << 30;
+        ssize_t written = write(fd, data, request);
+        if (written < 0 && errno != EINTR) {
+            return status_from_errno(errno);
+        }
+        if (written > 0) {
+            data += written;
+            size -= (size_t)written;
+        }
+    }
+    return FIM_OK;
+}
+
+static fim_status flush_to_disk(int fd) {
+#ifdef __APPLE__
+    /* On macOS, fsync leaves the data in the cache of the drive. Not every filesystem has this. */
+    if (fcntl(fd, F_FULLFSYNC) == 0) {
+        return FIM_OK;
+    }
+#endif
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result != 0 && errno == EINTR);
+    return result == 0 ? FIM_OK : status_from_errno(errno);
+}
+
+/* Renames without ever replacing an existing file, even one that appears at this moment. */
+static int rename_new(int dir, const char *from, const char *to) {
+#if defined(__APPLE__)
+    if (renameatx_np(dir, from, dir, to, RENAME_EXCL) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return -1;
+    }
+#elif defined(RENAME_NOREPLACE)
+    if (renameat2(dir, from, dir, to, RENAME_NOREPLACE) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return -1;
+    }
+#endif
+    /* Some filesystems lack that, but have links, which do not replace anything either. */
+    return linkat(dir, from, dir, to, 0) == 0 ? unlinkat(dir, from, 0) : -1;
+}
+
+fim_status fim_output_commit(fim_output *output, const void *data, size_t size) {
+    int dir = (int)output->directory.handle;
+    char name[32];
+    int fd;
+    fim_status status = create_temporary(dir, name, &fd);
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = write_all(fd, data, size);
+    if (status == FIM_OK) {
+        status = flush_to_disk(fd);
+    }
+    if (close(fd) != 0 && errno != EINTR && status == FIM_OK) {
+        status = status_from_errno(errno);
+    }
+    if (status == FIM_OK) {
+        int result = output->replace ? renameat(dir, name, dir, output->name)
+                                     : rename_new(dir, name, output->name);
+        if (result != 0) {
+            status = errno == EEXIST ? FIM_ERR_EXISTS : status_from_errno(errno);
+        }
+    }
+    if (status != FIM_OK) {
+        (void)unlinkat(dir, name, 0); /* the first error is the useful one */
+        return status;
+    }
+    /* Makes the new name durable. The file is complete either way, and not every filesystem can. */
+    (void)fsync(dir);
+    return FIM_OK;
+}
+
+void fim_output_close(fim_output *output) {
+    if (output == NULL) {
+        return;
+    }
+    (void)fim_fs_close(&output->directory); /* only a directory, so nothing can be lost */
+    free(output->name);
+    free(output);
+}
+
+fim_platform fim_fs_platform(void) {
+#ifdef __APPLE__
+    return FIM_PLATFORM_MACOS;
+#else
+    return FIM_PLATFORM_LINUX;
+#endif
+}
+
+const char *const *fim_fs_xattr_names(size_t *count) {
+#ifdef __linux__
+    *count = sizeof xattr_names / sizeof xattr_names[0];
+    return xattr_names;
+#else
+    *count = 0;
+    return NULL;
+#endif
+}
+
+fim_status fim_fs_host_name(char **name) {
+    char buffer[256] = "";
+    if (gethostname(buffer, sizeof buffer - 1) != 0) {
+        *name = NULL;
+        return status_from_errno(errno);
+    }
+    *name = strdup(buffer); /* the buffer always keeps its last terminator */
+    return *name == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
 }
 
 /*

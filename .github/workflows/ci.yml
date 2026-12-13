@@ -64,8 +64,18 @@ jobs:
         run: cmake --preset debug
       - name: Build
         run: cmake --build --preset debug
+      # Without this, a build that lost AddressSanitizer would pass like one that found no errors.
+      - name: Check that AddressSanitizer is linked (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          for program in build/debug/Debug/fim.exe build/debug/tests/Debug/*.exe; do
+            grep -a -o -m 1 "clang_rt\.asan[a-z_]*dynamic-[a-z0-9_]*\.dll" "$program" |
+              head -n 1 | sed "s|^|$program: |" | grep .
+          done
       - name: Test
         run: ctest --preset debug --output-on-failure
+        env:
+          FIM_TEST_SUDO: 1 # for setcap and mount on Linux
       - name: Show why tests were skipped
         if: always()
         run: grep -h "\.\.\. skipped" build/debug/Testing/Temporary/LastTest.log || echo "No tests were skipped"
@@ -79,6 +89,57 @@ jobs:
         env:
           FIM: ${{ matrix.fim }}
 
+      # Only root can mount a pseudo-file among ordinary files, or read some of these filesystems.
+      - name: Check a baseline with every kind of entry (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          fim="$PWD/build/debug/fim"
+          sudo python3 tests/integration/test_cli.py --fim "$fim" \
+            --probe "$PWD/build/debug/tests/walk_probe" test_pseudo_filesystems
+          cd "$RUNNER_TEMP"
+          mkdir -p sample/docs
+          echo "hello" > sample/docs/readme.txt
+          ln -s docs/readme.txt sample/link
+          echo "secret" > sample/private.key
+          chmod 000 sample/private.key
+          touch sample/version
+          sudo mount --bind /proc/version sample/version
+          echo "a program" > sample/tool
+          sudo setcap cap_net_raw+ep sample/tool
+          code=0
+          "$fim" init sample --output sample/baseline.fim || code=$?
+          test "$code" -eq 3 # because of private.key
+          cat sample/baseline.fim
+          code=0
+          "$fim" scan --baseline sample/baseline.fim || code=$?
+          test "$code" -eq 3
+          "$fim" info sample/baseline.fim
+          sudo umount sample/version
+
+  fuzz:
+    name: Fuzz the baseline parser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Build
+        run: cmake --preset fuzz && cmake --build --preset fuzz
+      - name: Fuzz for two minutes
+        run: |
+          mkdir -p findings corpus
+          build/fuzz/tests/fuzz_baseline -max_total_time=120 -timeout=10 -max_len=65536 \
+            -dict=tests/fuzz/baseline.dict -artifact_prefix=findings/ -print_final_stats=1 \
+            corpus tests/fuzz/corpus/baseline
+      - name: Keep the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-findings
+          path: findings
+          if-no-files-found: ignore
+
   format:
     name: clang-format
     runs-on: ubuntu-24.04
@@ -86,4 +147,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: clang-format-18 --version
-      - run: git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' ':!third_party' | xargs clang-format-18 --dry-run --Werror

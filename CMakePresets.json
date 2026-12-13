@@ -9,7 +9,7 @@
     },
     {
       "name": "debug",
-      "displayName": "Debug with ASan and UBSan (sanitizers are ignored on MSVC)",
+      "displayName": "Debug with ASan and UBSan (only ASan with MSVC)",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -24,11 +24,23 @@
         "CMAKE_BUILD_TYPE": "Release",
         "FIM_SANITIZE": "OFF"
       }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Fuzz targets with libFuzzer, ASan and UBSan (needs Clang)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "FIM_SANITIZE": "ON",
+        "FIM_FUZZ": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "release", "configuration": "Release" }
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "fuzz", "configurePreset": "fuzz", "targets": ["fuzz_baseline"] }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
