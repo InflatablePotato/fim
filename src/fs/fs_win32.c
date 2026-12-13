@@ -810,7 +810,27 @@ static fim_status delete_on_close(HANDLE handle) {
                : status_from_win32(GetLastError());
 }
 
-static fim_status check_output(const fim_output *output) {
+/* Replaces the name in output->path, which exists, with the name as the directory stores it. */
+static fim_status use_stored_name(fim_output *output) {
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW(output->path, &found); /* the name contains no wildcards */
+    if (search == INVALID_HANDLE_VALUE) {
+        return status_from_win32(GetLastError());
+    }
+    (void)FindClose(search);
+    size_t length = wcslen(found.cFileName);
+    wchar_t *path = calloc(output->name_offset + length + 1, sizeof *path);
+    if (path == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    memcpy(path, output->path, output->name_offset * sizeof *path);
+    memcpy(path + output->name_offset, found.cFileName, length * sizeof *path);
+    free(output->path);
+    output->path = path;
+    return FIM_OK;
+}
+
+static fim_status check_output(fim_output *output) {
     if (output->directory.metadata.type != FIM_TYPE_DIRECTORY) {
         return FIM_ERR_NOT_FOUND;
     }
@@ -821,6 +841,10 @@ static fim_status check_output(const fim_output *output) {
         }
         if (!output->replace) {
             return FIM_ERR_EXISTS;
+        }
+        fim_status status = use_stored_name(output);
+        if (status != FIM_OK) {
+            return status;
         }
     } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
         return status_from_win32(GetLastError());

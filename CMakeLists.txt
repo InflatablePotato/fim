@@ -116,4 +116,8 @@ if(FIM_SANITIZE AND MSVC)
          "${directory}")
   endforeach()
   add_custom_target(copy_asan_runtime ALL ${copy_commands} VERBATIM)
+  add_dependencies(copy_asan_runtime fim) # creates the directories
+  if(BUILD_TESTING)
+    add_dependencies(copy_asan_runtime walk_probe)
+  endif()
 endif()

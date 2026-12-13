@@ -134,6 +134,9 @@ void fim_fs_list_free(fim_dir_list *list);
  * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
  * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
  * exists and replace is not set. On success the caller calls fim_output_close.
+ *
+ * If path names an existing file in another spelling, such as "A" for "a" where case does not
+ * matter, the file keeps the name that it has.
  */
 typedef struct fim_output fim_output;
 

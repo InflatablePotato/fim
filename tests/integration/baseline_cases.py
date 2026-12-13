@@ -632,14 +632,18 @@ class BaselineCases:
         self.check_output_inside("root/empty/../dir/base.fim", patterns=own)
 
     def test_output_inside_root_replaces_other_case(self):
-        """Where case does not matter, "base.fim" replaces "BASE.fim", and the pattern must match."""
+        """Where case does not matter, the file keeps its old name, and the patterns must match."""
         self.make_tree()
         self.write("root/BASE.fim", b"old")
         ignores_case = os.path.exists(self.path("root/base.fim"))
         code, _, stderr = self.run_fim("init", "root", "-o", "root/base.fim", "--force")
         self.assertEqual((code, stderr), (0, ""))
-        names = [entry["path"] for entry in self.load("root/base.fim")["files"]]
+        baseline = self.load("root/base.fim")
+        names = [entry["path"] for entry in baseline["files"]]
         self.assertEqual("BASE.fim" in names, not ignores_case)
+        own = "BASE.fim" if ignores_case else "base.fim"
+        self.assertEqual(baseline["options"]["exclude"], [f"/{own}", f"/{own}.sig"])
+        self.assertIn(own, os.listdir(self.path("root")))
         self.scan([], 0, baseline="root/base.fim")
 
     def test_output_inside_root_with_pattern_characters(self):

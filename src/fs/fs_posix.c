@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <sys/attr.h>
 #include <sys/param.h>
 #endif
 #include <sys/resource.h>
@@ -483,7 +484,32 @@ static fim_status create_temporary(int dir, char name[32], int *fd) {
     return *fd < 0 ? status_from_errno(errno) : FIM_OK;
 }
 
-static fim_status check_output(const fim_output *output) {
+/* Replaces output->name, which exists, with the name as it is stored in the directory. */
+static fim_status use_stored_name(fim_output *output) {
+#ifdef __APPLE__
+    struct attrlist wanted = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_NAME};
+    struct {
+        uint32_t size;
+        attrreference_t name; /* says where in this structure the text is */
+        char text[1024];
+    } result;
+    if (getattrlistat((int)output->directory.handle, output->name, &wanted, &result, sizeof result,
+                      FSOPT_NOFOLLOW) != 0) {
+        return status_from_errno(errno);
+    }
+    char *name = strdup((const char *)&result.name + result.name.attr_dataoffset);
+    if (name == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    free(output->name);
+    output->name = name;
+#else
+    (void)output; /* names are compared exactly */
+#endif
+    return FIM_OK;
+}
+
+static fim_status check_output(fim_output *output) {
     int dir = (int)output->directory.handle;
     if (output->directory.metadata.type != FIM_TYPE_DIRECTORY) {
         return FIM_ERR_NOT_FOUND;
@@ -498,6 +524,10 @@ static fim_status check_output(const fim_output *output) {
         }
         if (!output->replace) {
             return FIM_ERR_EXISTS;
+        }
+        fim_status status = use_stored_name(output);
+        if (status != FIM_OK) {
+            return status;
         }
     } else if (errno != ENOENT) {
         return status_from_errno(errno);
