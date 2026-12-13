@@ -25,7 +25,11 @@ endif()
 
 configure_file(src/version.h.in generated/version.h @ONLY)
 
+# Everything except main.c, so the unit tests can link against it.
 add_library(fim_core STATIC
+  src/cli/args.c
+  src/cli/commands.c
+  src/cli/output.c
   src/core/hash_file.c
   src/core/status.c
   src/crypto/digest.c
@@ -38,6 +42,9 @@ else()
 endif()
 target_include_directories(fim_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto)
+
+add_executable(fim src/main.c)
+target_link_libraries(fim PRIVATE fim_core)
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
