@@ -1,0 +1,720 @@
+# FIM — File Integrity Monitor: Revised Specification
+
+Version 0.2 · Dec 12, 2026
+
+FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. This is version 0.2 of the specification; it keeps the v0.1 scope and fixes the gaps found in review.
+
+| Field | Value |
+| --- | --- |
+| Document version | 0.2 |
+| Status | Revised proposal |
+| Application type | Command-line security utility |
+| Primary language | C17 |
+| Target platforms | Linux, Windows, macOS |
+
+**Main changes from v0.1**
+
+- Added a threat model (section 2) stating what FIM does and does not guarantee.
+- Signed baselines now use a detached Ed25519 signature file, with rollback protection and key commands.
+- Defined filename encoding, path normalisation and per-file error entries in a new baseline format (section 6).
+- Added TOCTOU-safe hashing, safe traversal and extended security metadata.
+- Defined exit-code precedence; a scan with errors never exits 0.
+- Restructured the roadmap: cross-platform CI from Milestone 1, secure traversal and parsing in the milestones that build them.
+- Cleaned up CLI vocabulary, clarified `verify` vs `scan`, and added checksum-file support.
+
+## 1. Project overview
+
+FIM (File Integrity Monitor) inspects, hashes, verifies and compares files and directories against trusted baselines. Its purpose is to surface unauthorised, unexpected or unexplained changes.
+
+FIM runs only when the user invokes it. It requires no background service, daemon, internet connection, cloud account, central server or scheduler. The user decides when to run it, what to scan and what to verify.
+
+### 1.1 Philosophy
+
+FIM follows the tradition of focused command-line security tools such as Nmap: simple, reliable, and honest about its limits.
+
+- Do one job exceptionally well.
+- Stay lightweight and resource-efficient.
+- Give results that are meaningful to non-experts and parseable by scripts.
+- Behave consistently across operating systems, and document where platforms differ.
+- Avoid unnecessary dependencies.
+- Never modify, restore or delete the files it inspects.
+- State clearly what it can and cannot detect.
+
+**Core principle:** no background activity unless explicitly introduced later as an optional capability.
+
+## 2. Threat model
+
+FIM detects changes made by anyone who cannot also tamper with the baseline, the verification key or the FIM binary. Every security feature in this document serves that one guarantee.
+
+### 2.1 Assets
+
+- The monitored files and their metadata.
+- The baseline file and its detached signature.
+- The Ed25519 private signing key.
+- The Ed25519 public verification key.
+- The `fim` executable and its cryptographic library.
+
+### 2.2 Attackers considered
+
+| Attacker | Capability | FIM's position |
+| --- | --- | --- |
+| Accidental change | A user, update or script alters files | Detected |
+| Unprivileged attacker | Writes files the account can reach | Detected if the baseline and key are out of reach |
+| Attacker who edits the baseline | Rewrites the baseline to hide a change | Detected when signing is used and the private key is elsewhere |
+| Attacker who replays an old baseline | Swaps in an older, validly signed baseline | Detectable: baseline ID and date are shown and can be pinned |
+| Root or admin on the live host | Can replace `fim`, the public key or OpenSSL | Not detectable on that live system |
+| Kernel-level rootkit | Can lie to every process about file contents | Out of scope |
+
+### 2.3 What FIM guarantees
+
+- A reported content change is real: the bytes differ from those hashed at baseline time.
+- An unreadable file is never reported as deleted or unchanged.
+- A tampered signed baseline is rejected before any comparison runs.
+
+### 2.4 What FIM does not guarantee
+
+- FIM cannot defend itself on a host where the attacker has full control. Run it from trusted media for high assurance.
+- FIM does not judge whether a change is malicious.
+- Metadata FIM does not record (see section 15) can change without detection.
+
+### 2.5 Recommended high-assurance deployment
+
+1. Build a statically linked `fim` binary.
+2. Keep the private key offline, on a separate machine or hardware token.
+3. Store the binary, baseline, signature and public key on read-only or removable media.
+4. Scan from that media, or boot the host from trusted media and scan its disk.
+5. Pin the expected baseline ID with `--expect-id` to block rollback.
+
+## 3. Primary objectives
+
+FIM has six primary objectives.
+
+| Objective | Description |
+| --- | --- |
+| File hashing | Generate cryptographic digests of individual files |
+| Integrity verification | Check files against recorded hashes or published checksums |
+| Baseline creation | Record a trusted reference of files and their metadata |
+| Change detection | Identify created, modified, deleted, metadata-changed and probably renamed files |
+| Baseline management | Create, sign, inspect, export and compare baselines |
+| Security reporting | Present findings in human-readable and machine-readable form |
+
+### 3.1 Intended users
+
+System administrators, IT and security professionals, developers, and everyday Linux, Windows and macOS users who want to confirm that important files have not changed. Basic use requires no security background; the threat model tells advanced users what the results do and do not prove.
+
+## 4. Core functionality
+
+FIM's six operations are hash, init, scan, verify, diff and info, all built on one streaming hashing engine and one filesystem layer.
+
+### 4.1 Hashing engine
+
+| Algorithm | Milestone | Purpose |
+| --- | --- | --- |
+| SHA-256 | 1 | Default; primary integrity verification |
+| SHA-512 | 1 | Alternative strong digest |
+| SHA3-256 | 4 | SHA-3 family support |
+| BLAKE2b | Later | High-performance hashing |
+| BLAKE3 | Later | High-performance hashing (official C implementation) |
+| MD5 | Optional | Legacy compatibility only; always printed with a warning |
+
+MD5 is never accepted for `init` or for signed baselines, and every MD5 result carries the line `WARNING: MD5 is not collision-resistant; do not rely on it for security`.
+
+Capabilities:
+
+- Hash one or more files, streaming in fixed-size chunks (64 KiB default).
+- Recursively hash a directory, printing one digest per file in a stable, sorted order.
+- Compare two files by digest.
+- Verify a file against a user-supplied checksum or a checksum file.
+- Print the algorithm with every digest, as `sha256:<hex>`.
+
+FIM does not produce a single "directory hash" in v1. A tree digest (a hash over sorted path and digest pairs) is listed under future possibilities.
+
+Example:
+
+```
+$ fim hash document.pdf
+File:      document.pdf
+Algorithm: SHA-256
+Digest:    sha256:9f2c6b1e4d...
+```
+
+The digest shown is illustrative.
+
+### 4.2 Baseline creation
+
+A baseline is a signed-ready snapshot of files and their integrity data at one point in time. It is the core of FIM.
+
+```
+$ fim init /etc --output system-baseline.fim
+Creating baseline...
+Target:      /etc
+Algorithm:   SHA-256
+Exclusions:  none
+Files found: 312
+Hashed:      311
+Errors:      1  (ssl/private/key.pem: permission denied)
+Result:      PARTIAL baseline written to system-baseline.fim
+Baseline ID: 4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c
+```
+
+Requirements:
+
+- Baselines are created only by explicit user action.
+- An existing file is never overwritten without `--force`.
+- Output is written to a temporary file in the same directory, flushed, then atomically renamed into place. An interrupted run leaves no partial baseline.
+- Each baseline records its format version, FIM version, algorithm, root path, platform, exclusions, unique ID and creation time.
+- Every file that could not be read is recorded with `status: error` and its reason, so later scans never treat it as deleted.
+- The header marks the scan as complete only when there were zero errors.
+- Entries are sorted by normalised path for deterministic output and linear-time comparison.
+
+### 4.3 Integrity scanning
+
+`fim scan` compares the current filesystem against a baseline and classifies every path.
+
+| Label | Status | Meaning |
+| --- | --- | --- |
+| `[OK]` | Unchanged | Content and recorded metadata match |
+| `[MOD]` | Modified | Content hash differs |
+| `[META]` | Metadata changed | Content matches; permissions, owner, type or timestamps differ |
+| `[NEW]` | Created | Path not in the baseline |
+| `[DEL]` | Deleted | Path in the baseline, confirmed absent |
+| `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
+| `[CHG]` | Changed during scan | File changed while it was being hashed |
+| `[ERR]` | Error | Could not be read now; cannot be compared |
+| `[SKIP]` | Excluded or unverifiable | Excluded by a rule, or recorded as an error in the baseline |
+
+Rename inference is only a hint. It applies only when exactly one deleted path and exactly one new path share a hash, and never to zero-length files.
+
+```
+$ fim scan --baseline system-baseline.fim
+Baseline:  system-baseline.fim (ID 4f1c9a2e..., created 2026-12-12T21:00:00Z)
+Signature: valid (key a1b2c3d4)
+Target:    /etc
+
+[MOD]  ssh/sshd_config
+[NEW]  example.conf
+[DEL]  old-config.conf
+
+Unchanged 307 · Modified 1 · Metadata 0 · Created 1 · Deleted 1 · Errors 0 · Skipped 1
+Result: DIFFERENCES FOUND (exit 1)
+```
+
+The target defaults to the root recorded in the baseline. A different target prints a warning and requires `--target`.
+
+FIM never modifies, restores or deletes scanned files. It is an inspection tool, not a remediation tool.
+
+### 4.4 File verification
+
+`fim verify` checks file content only, against an expected digest. It reports no new files and no metadata. That is the difference from `scan`.
+
+```
+fim verify installer.exe --hash sha256:EXPECTED_HEX
+fim verify --checksum-file SHA256SUMS
+fim verify --checksum-file SHA256SUMS --ignore-missing
+```
+
+`--checksum-file` reads the GNU coreutils format (`<hex>  <filename>`, also the BSD `SHA256 (file) = <hex>` form) used by most software downloads.
+
+Results per file: Verified, Hash mismatch, File missing, File inaccessible, Invalid expected checksum.
+
+### 4.5 Baseline comparison
+
+`fim diff old.fim new.fim` compares two baselines without touching the filesystem. Both must use the same algorithm; otherwise only metadata and presence are compared and a warning is printed. If both are signed, both signatures are verified first.
+
+Typical uses: comparing server configurations, reviewing an install or update, and comparing backup snapshots.
+
+### 4.6 Exclusion rules
+
+```
+fim init /home/user --exclude '*.log' --exclude 'cache/'
+```
+
+Exclusion patterns use gitignore-style semantics:
+
+- `*` matches within one path segment; `**` matches across segments.
+- A pattern without `/` matches at any depth; a leading `/` anchors it to the root.
+- A trailing `/` matches directories only.
+- Matching is case-sensitive by default; `--exclude-icase` switches to case-insensitive.
+- Hidden files are included unless excluded explicitly.
+
+Exclusions are stored in the baseline and reapplied by every scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
+
+## 5. Security architecture
+
+Security is designed in from Milestone 2, not added at the end. The parts below each serve the guarantee in section 2.
+
+### 5.1 Signed baselines
+
+An unsigned baseline can be edited to match a tampered file. Signing closes that gap when the private key is kept away from the monitored host.
+
+Design:
+
+- Ed25519 signatures through OpenSSL 3's EVP\_PKEY interface. No cryptography is implemented from scratch.
+- The signature is **detached**: `system-baseline.fim.sig` signs the exact bytes of `system-baseline.fim`. No JSON canonicalisation is needed, and the baseline format does not change when signing arrives.
+- The signature file records a format version, the algorithm (`ed25519`), the public-key fingerprint and the signature.
+- `scan`, `diff` and `info` verify the signature before reading any entries. A bad signature stops with exit code 5.
+- `--require-signature` makes an unsigned baseline an error; it is recommended for all scripted use.
+
+**Rollback protection.** The baseline ID, creation time and root path sit inside the signed bytes. FIM always prints them, and `--expect-id <id>` or `--not-before <date>` rejects any other baseline.
+
+**Key management.**
+
+| Command | Purpose |
+| --- | --- |
+| `fim keygen --out signing.key` | Create an Ed25519 key pair; the private key is encrypted with a passphrase by default |
+| `fim sign baseline.fim --key signing.key` | Write `baseline.fim.sig` |
+| `fim check-sig baseline.fim --pubkey signing.pub` | Verify a signature on its own |
+
+Keys are stored as PEM. FIM refuses to read a private key whose file permissions allow group or other access (POSIX), or that is readable by other users (Windows ACL check).
+
+Hashing and signing are different operations: a hash identifies content; a signature proves who produced it and that it has not changed, provided the private key stays protected.
+
+### 5.2 Safe traversal
+
+- Symbolic links are recorded as links (with their target string) and never followed by default. `--follow-symlinks` changes this and is recorded in the baseline.
+- POSIX traversal uses `openat`, `fstatat` and `O_NOFOLLOW` relative to an open directory handle, so a path swapped mid-scan cannot redirect FIM.
+- Windows traversal opens with `FILE_FLAG_OPEN_REPARSE_POINT` and records junctions and other reparse points as links.
+- Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
+- FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
+- Paths read from a baseline are validated: no absolute paths, no `..` segments, no NUL bytes. A baseline is untrusted input.
+
+### 5.3 Hashing files that change (TOCTOU)
+
+For every regular file FIM:
+
+1. Opens the file once, without following links.
+2. Reads size, modification time and file identity from the open handle (`fstat` / `GetFileInformationByHandle`).
+3. Streams the content through the hash from that same handle.
+4. Reads the metadata again from the handle.
+5. Reports `[CHG]` instead of a digest if anything differs.
+
+FIM never checks a file by path and then opens it by path.
+
+### 5.4 Metadata recorded
+
+Content is always authoritative; metadata adds context. Each platform records what it can, through one internal abstraction that marks unsupported fields as absent rather than faking them.
+
+| Field | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Type (file, dir, link, special) | Yes | Yes | Yes |
+| Size | Yes | Yes | Yes |
+| Modification time (ns) | Yes | Yes | Yes (100 ns) |
+| Mode / permission bits incl. setuid, setgid | Yes | Yes | No |
+| Owner and group IDs | Yes | Yes | Owner SID |
+| Hard-link count | Yes | Yes | Yes |
+| File capabilities (`security.capability`) | Milestone 5 | No | No |
+| Other extended attributes, SELinux label | Optional, later | Optional, later | No |
+| ACLs | Later | Later | Later |
+| Hidden / system / read-only attributes | No | No | Yes |
+| Alternate data streams | No | No | Listed and hashed, Milestone 5 |
+
+Modification times are recorded but never used to skip hashing. They are trivial to forge.
+
+### 5.5 Reports and audit logging
+
+On request (`--report <file>`), FIM writes a report containing: scan time, FIM version, host, target, baseline ID and signature status, algorithm, exclusions, counts, every non-OK entry and every error. Reports can be text or JSON. Nothing is logged unless a report is requested.
+
+Reports may list sensitive paths. FIM creates report files with owner-only permissions.
+
+## 6. Baseline format v1
+
+Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded so that every legal filename on every platform can be stored. The format is final from Milestone 3; signing adds a separate file and changes nothing here.
+
+### 6.1 Path rules
+
+- Paths are relative to the recorded root and always use `/` as the separator.
+- Entries are sorted by the raw bytes of their encoded path.
+- A path that is valid UTF-8 (Linux, macOS) or valid UTF-16 (Windows) is stored as `"path"`.
+- Any other name (invalid UTF-8 bytes on Linux, unpaired surrogates on Windows) is stored as `"path_b64"`, the raw bytes in base64, with `"path_display"` holding a lossy version for humans.
+- FIM never normalises Unicode when storing. When comparing on macOS, or across platforms, it warns about paths that differ only in Unicode normalisation (NFC vs NFD) or only in letter case.
+
+### 6.2 Header fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `format` | string | Always `fim-baseline` |
+| `version` | integer | Format version, `1` |
+| `fim_version` | string | Version of FIM that wrote the file |
+| `id` | string | Random UUID for this baseline; used for rollback checks |
+| `created` | string | UTC time, RFC 3339 |
+| `host` | string | Hostname at creation time |
+| `platform` | string | `linux`, `windows` or `macos` |
+| `root` | string | Absolute path of the scanned target |
+| `algorithm` | string | `sha256`, `sha512` or `sha3-256` |
+| `options` | object | `follow_symlinks`, `cross_mounts`, `exclude` list |
+| `scan_complete` | boolean | `true` only when no entry has `status: error` |
+| `counts` | object | Totals per entry type and status |
+
+### 6.3 Entry fields
+
+Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear only when the platform provides them.
+
+- `status`: `ok` or `error`. An error entry also has `error` (for example `EACCES`) and no hash.
+- `hash`: algorithm-prefixed digest, e.g. `sha256:9f2c...`.
+- `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`.
+- `link_target` for symbolic links and reparse points.
+- `xattr`, `streams` and `win_attrs` when those features are enabled.
+
+### 6.4 Example
+
+```json
+{
+  "format": "fim-baseline",
+  "version": 1,
+  "fim_version": "0.1.0",
+  "id": "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c",
+  "created": "2026-12-12T21:00:00Z",
+  "host": "web-01",
+  "platform": "linux",
+  "root": "/etc",
+  "algorithm": "sha256",
+  "options": { "follow_symlinks": false, "cross_mounts": false, "exclude": ["*.log"] },
+  "scan_complete": false,
+  "counts": { "regular": 311, "symlink": 6, "error": 1 },
+  "files": [
+    {
+      "path": "hosts",
+      "type": "regular",
+      "status": "ok",
+      "size": 221,
+      "mtime_ns": 1797100000123456789,
+      "mode": "0644",
+      "uid": 0,
+      "gid": 0,
+      "nlink": 1,
+      "hash": "sha256:9f2c6b1e4d..."
+    },
+    {
+      "path": "ssl/private/key.pem",
+      "type": "regular",
+      "status": "error",
+      "error": "EACCES"
+    },
+    {
+      "path_b64": "cmVwb3J0/w==",
+      "path_display": "report�",
+      "type": "regular",
+      "status": "ok",
+      "size": 0,
+      "hash": "sha256:e3b0c44298fc..."
+    }
+  ]
+}
+```
+
+### 6.5 Signature file
+
+```json
+{
+  "format": "fim-signature",
+  "version": 1,
+  "algorithm": "ed25519",
+  "key_fingerprint": "sha256:a1b2c3d4...",
+  "signature": "<base64>"
+}
+```
+
+The signature covers the exact bytes of the baseline file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
+
+## 7. Command-line interface
+
+The executable is `fim`. Commands are verbs; options use long `--kebab-case` names with short forms for the common ones.
+
+### 7.1 Commands
+
+| Command | Description |
+| --- | --- |
+| `fim hash <files…>` | Print digests of files or directory contents |
+| `fim init <dir>` | Create a baseline |
+| `fim scan --baseline <file>` | Compare the filesystem with a baseline (content, metadata, new files) |
+| `fim verify` | Check content against a digest or checksum file only |
+| `fim diff <old> <new>` | Compare two baselines |
+| `fim info <baseline>` | Show header, counts, exclusions and signature status |
+| `fim export <baseline\|report>` | Convert to text, JSON or CSV |
+| `fim keygen` / `fim sign` / `fim check-sig` | Key and signature management |
+| `fim algorithms` | List supported algorithms |
+| `fim --version`, `fim --help` | Version and help |
+
+### 7.2 Common options
+
+| Option | Purpose |
+| --- | --- |
+| `-a, --algorithm` | Hash algorithm (default `sha256`) |
+| `-o, --output` | Output file |
+| `-b, --baseline` | Baseline to use |
+| `-e, --exclude` | Exclude pattern; repeatable |
+| `--max-depth <n>` | Limit recursion depth (recursion is the default) |
+| `-f, --format` | `text` (default) or `json` |
+| `--report <file>` | Write an audit report |
+| `--force` | Allow overwriting an existing output file |
+| `--follow-symlinks` | Follow symbolic links |
+| `--cross-mounts` | Cross filesystem boundaries |
+| `--require-signature` | Treat an unsigned baseline as an error |
+| `--pubkey <file>` | Public key for signature checks |
+| `--expect-id <id>` | Accept only this baseline ID |
+| `-q, --quiet` / `-v, --verbose` | Less or more output |
+| `--no-color` | Disable colour; also off when output is not a terminal or `NO_COLOR` is set |
+
+The `-r/--recursive` flag from v0.1 is removed because recursion is the default.
+
+### 7.3 Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success: every path checked, no differences |
+| 1 | Differences found |
+| 2 | Invalid arguments or usage |
+| 3 | Filesystem or I/O errors during the operation |
+| 4 | Baseline, manifest or checksum-file error |
+| 5 | Signature verification failure |
+
+Precedence: usage errors (2) are reported before any work starts. After that, the most serious condition wins: **5 > 4 > 3 > 1 > 0**. A scan with any `[ERR]` or `[CHG]` entry exits 3, even if differences were also found, because some paths were not checked. A scan never exits 0 unless every path was compared successfully.
+
+With `--format json`, the full per-file result is written to standard output and the summary includes every condition that occurred, so scripts can see differences and errors together.
+
+## 8. Technology stack
+
+FIM is C17 built with CMake, using OpenSSL 3 for all cryptography and one vendored JSON library; nothing else is needed at runtime.
+
+| Component | Choice | Notes |
+| --- | --- | --- |
+| Language | C17 | Avoid VLAs and `<threads.h>`, which MSVC does not fully support |
+| Cryptography | OpenSSL 3.x (EVP) | SHA-2, SHA-3 and Ed25519 from one library |
+| JSON | yyjson (vendored) | Fast, MIT-licensed, fuzzed upstream; cJSON is the fallback |
+| BLAKE3 (later) | Official BLAKE3 C implementation | Vendored when added |
+| Build | CMake + CMakePresets | One build system; no separate Makefile |
+| Tests | CTest | Unit and integration suites |
+| Fuzzing | libFuzzer (Clang), AFL++ | Targets for baseline, signature and checksum-file parsers |
+| Memory checks | ASan, UBSan, Valgrind | ASan and UBSan in every CI run |
+| Static analysis | clang-tidy, compiler warnings as errors | `-Wall -Wextra -Wconversion`, `/W4` on MSVC |
+| Formatting | clang-format | Enforced in CI |
+| Compilers | GCC, Clang, MSVC | All three in CI from Milestone 1 |
+| CI | GitHub Actions | Linux, Windows and macOS runners |
+
+Python may be used for scripts, fixture generation and fuzz-corpus tooling. It is never a runtime dependency.
+
+## 9. Cross-platform design
+
+All application logic is platform-independent; only the filesystem layer has separate POSIX and Windows implementations, and both are built and tested from Milestone 1.
+
+```
+                CLI (src/cli)
+                     |
+                Core (src/core)
+       compare, classify, exit codes
+        |            |             |
+   Crypto        Baseline      Verify & report
+ (src/crypto)  (src/baseline)
+        |            |             |
+     Filesystem layer (src/fs/fs.h)   <- the only platform boundary
+        |                          |
+ fs_posix.c (Linux, macOS)    fs_win32.c (Windows)
+```
+
+Every layer above `fs.h` compiles unchanged on all three platforms; porting work is confined to the two backend files.
+
+- **Windows paths** are UTF-16 internally and converted to the baseline encoding at the filesystem boundary. All Windows file calls use the wide-character (`W`) APIs, with `\\?\` long-path prefixes for deep trees.
+- **Metadata** is returned in one internal structure where each field is either present or marked unsupported. FIM never invents a POSIX mode on Windows or a SID on Linux.
+- **Case and Unicode differences** are handled at comparison time with warnings, not by rewriting stored paths.
+- **macOS** shares the POSIX backend, with small additions for APFS normalisation behaviour and, later, extended attributes.
+
+## 10. Performance and resource management
+
+FIM must stay lightweight on directories of 500,000+ files: memory use grows with the number of entries, never with file sizes.
+
+- Stream file content in fixed-size chunks; never load a whole file.
+- Close every handle as soon as its file is done.
+- Compare a scan with a baseline by merging two path-sorted lists, so comparison is linear and needs no hash table of the whole tree.
+- Collect metadata from the already-open handle instead of extra path lookups.
+- Show progress on standard error for long scans when attached to a terminal.
+- On Ctrl-C, stop cleanly: write no partial baseline, and exit 3 for a scan.
+
+### 10.1 Concurrency
+
+Scanning is single-threaded until Milestone 6. Multithreaded hashing is added only after benchmarks on large trees show I/O is not already the bottleneck. Output order stays sorted regardless of thread count.
+
+## 11. Out of scope
+
+FIM reports differences from a known state; it does not decide whether a change is malicious and is not an antivirus replacement.
+
+| Excluded | Reason |
+| --- | --- |
+| Real-time monitoring | Conflicts with the on-demand model |
+| Background services | Unnecessary resource use |
+| Automatic remediation | Risk of unintended file changes |
+| Antivirus scanning, malware removal | A different discipline |
+| Cloud sync, web dashboard, central management | FIM is a standalone CLI |
+| Automatic scheduling | Users can schedule FIM with cron or Task Scheduler themselves |
+| Network scanning | Not FIM's purpose |
+| Protection against a compromised live host | See the threat model |
+
+## 12. Development roadmap
+
+Six milestones, each ending in a working build on Linux, Windows and macOS. Security work sits in the milestone that builds each part, not in a hardening phase at the end.
+
+1. **Milestone 1 — Foundation.** CMake project with presets; OpenSSL linked on all three platforms; CLI argument parsing; streaming SHA-256 and SHA-512; `fim hash` and `fim algorithms`; GitHub Actions building and smoke-testing on Linux (GCC, Clang), Windows (MSVC) and macOS (Clang) with ASan and UBSan.
+   - Deliverable: a cross-platform file hashing tool.
+2. **Milestone 2 — Filesystem layer.** Platform abstraction for traversal and metadata; safe traversal (`openat` + `O_NOFOLLOW`, reparse-point handling); special-file detection; TOCTOU-safe hashing with `[CHG]`; path encoding rules (UTF-8, UTF-16, base64 fallback); exclusion matching; error handling.
+   - Deliverable: a safe recursive hashing tool.
+3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; fuzz targets for the baseline parser running in CI.
+   - Deliverable: a working integrity checker.
+4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256.
+   - Deliverable: a complete command-line utility.
+5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Linux file capabilities; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
+   - Deliverable: a security-hardened application.
+6. **Milestone 6 — Release.** Static release builds; code signing for Windows and macOS; packaging; benchmarks on large trees and optional multithreaded hashing; full documentation.
+   - Deliverable: FIM v1.0.
+
+## 13. Testing strategy
+
+A false "changed" wastes time; a false "unchanged" is a security failure. Tests cover both, on all three platforms, on every commit.
+
+### 13.1 Behaviour tests
+
+| Scenario | Expected result |
+| --- | --- |
+| Unchanged file | `[OK]`, same digest |
+| Content modified | `[MOD]` |
+| New file | `[NEW]` |
+| File deleted | `[DEL]` |
+| Permissions changed | `[META]` |
+| File renamed, unique content | `[REN?]` |
+| Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
+| Empty file | Valid digest (`sha256:e3b0c442...`) |
+| File larger than 4 GiB | Correct streaming digest |
+| File unreadable at baseline time | Error entry; later scan shows `[SKIP]`, not `[DEL]` |
+| File unreadable at scan time | `[ERR]`, exit 3 |
+| File written to during hashing | `[CHG]`, exit 3 |
+| Baseline edited after signing | Signature failure, exit 5 |
+| Older signed baseline with `--expect-id` | Rejected, exit 4 |
+| Malformed or truncated baseline | Baseline error, exit 4 |
+| Baseline containing `../` or absolute paths | Rejected, exit 4 |
+| Scan with `-a` different from the baseline's | Usage error, exit 2 |
+| Ctrl-C during `init` | No baseline file left behind |
+| Existing output without `--force` | Refused, exit 2 |
+
+### 13.2 Filesystem edge cases
+
+- Unicode names, NFC vs NFD pairs, names that are invalid UTF-8 (Linux) and unpaired surrogates (Windows).
+- Spaces, newlines and leading dashes in names.
+- Deep trees beyond `PATH_MAX` and Windows `MAX_PATH`.
+- Symlink loops, links pointing outside the root, a directory swapped for a link during a scan.
+- Case-only collisions on case-insensitive filesystems.
+- Hard links, sparse files, FIFOs and device files.
+- Windows junctions and alternate data streams.
+
+### 13.3 Test infrastructure
+
+- Run the suite as an unprivileged user; root bypasses permission checks and hides failures.
+- Fuzz the baseline, signature and checksum-file parsers continuously, with a seed corpus in `tests/fuzz/`.
+- Compare digests against known test vectors and against `sha256sum` output on generated files.
+
+## 14. Distribution, licensing and repository
+
+Release builds link OpenSSL statically so each platform gets one self-contained executable that can run from read-only media.
+
+### 14.1 Release artifacts
+
+| Platform | Artifact |
+| --- | --- |
+| Linux | Static `fim` (x86-64, arm64); optional .deb and .rpm |
+| Windows | Code-signed `fim.exe` (x64, arm64) |
+| macOS | Signed and notarised universal binary |
+
+Every release ships a `SHA256SUMS` file and its signature, so users can check FIM with FIM.
+
+### 14.2 Licensing
+
+OpenSSL 3 is Apache-2.0, which is compatible with MIT, BSD, Apache-2.0 and GPLv3, but not GPLv2-only. FIM's own license is chosen from that compatible set before the first public commit.
+
+### 14.3 Repository layout
+
+```
+fim/
+├── src/
+│   ├── main.c
+│   ├── cli/
+│   ├── core/            # comparison, classification, exit codes
+│   ├── crypto/          # hashing and signing wrappers over OpenSSL
+│   ├── baseline/        # read/write format v1
+│   ├── verification/
+│   ├── reporting/
+│   └── fs/
+│       ├── fs.h         # platform-independent interface
+│       ├── fs_posix.c   # Linux and macOS
+│       └── fs_win32.c
+├── include/
+├── third_party/         # vendored yyjson, later BLAKE3
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── fuzz/
+│   └── fixtures/
+├── docs/
+│   ├── architecture.md
+│   ├── usage.md
+│   ├── baseline-format.md
+│   ├── threat-model.md
+│   └── security.md
+├── scripts/
+├── CMakeLists.txt
+├── CMakePresets.json
+├── LICENSE
+├── README.md
+├── SECURITY.md          # how to report vulnerabilities
+├── CONTRIBUTING.md
+└── .gitignore
+```
+
+## 15. Known limitations and future possibilities
+
+### 15.1 Known limitations in v1.0
+
+- FIM cannot protect itself on a host where the attacker has root or admin rights (section 2).
+- Extended attributes other than Linux file capabilities, SELinux labels, ACLs and macOS quarantine flags are not recorded.
+- On Windows, POSIX mode bits do not exist; ownership is recorded as a SID.
+- Rename detection is inferred from hashes and can miss renames of duplicated content.
+- Modification times have platform-dependent precision.
+
+### 15.2 Future possibilities
+
+None of these are built until the core tool is stable.
+
+- BLAKE2b and BLAKE3.
+- A tree digest for a whole directory.
+- Compact binary baselines, if benchmarks justify them.
+- Hardware-accelerated and multithreaded hashing.
+- Recording xattrs, SELinux labels and ACLs on all platforms.
+- Hardware-token signing keys (PKCS#11).
+- JSON output tuned for SIEM ingestion.
+- Optional, opt-in file reputation lookups (the only network feature, never on by default).
+
+## 16. Technical decisions
+
+All four open decisions from v0.1 are now resolved.
+
+| Decision | Resolution | Reason |
+| --- | --- | --- |
+| Cryptographic library | OpenSSL 3 EVP only | Covers SHA-2, SHA-3 and Ed25519; a second library adds a dependency for no gain |
+| OpenSSL linking | Static in release builds | One portable binary that can run from trusted media |
+| Baseline storage | Versioned JSON now; binary only if benchmarks demand it | Readable, debuggable, easy to integrate |
+| Default scanning | Recursive, with `--max-depth` | Matches what users expect from a baseline |
+| Baseline signing | Milestone 5, detached signature | The baseline format needs no change when signing arrives |
+| JSON parser | Vendored yyjson | Mature and fuzzed; avoids a hand-written parser of untrusted input |
+| Filename encoding | UTF-8 with base64 fallback | Every legal filename can be stored |
+
+| Component | Decision |
+| --- | --- |
+| Language | C17 |
+| Interface | CLI |
+| Build system | CMake |
+| Default hash | SHA-256 |
+| Execution model | On demand, no background services |
+| Platforms | Linux, Windows, macOS from Milestone 1 |
+| Initial release | v0.1.0 at Milestone 1; v1.0 at Milestone 6 |
+
+## Conclusion
+
+FIM will be a small, standalone, cross-platform tool that records trusted baselines and reports every change against them, while stating exactly what it can and cannot prove. Development starts with a streaming hashing engine that builds and runs on all three platforms, then a safe filesystem layer, then the baseline engine, verification and signing.
+
+**Design philosophy:** lightweight, secure, predictable, portable, user-controlled.
