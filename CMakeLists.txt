@@ -34,12 +34,13 @@ add_library(fim_core STATIC
   src/core/hash_file.c
   src/core/path.c
   src/core/status.c
+  src/core/walk.c
   src/crypto/base64.c
   src/crypto/digest.c
 )
 if(WIN32)
   target_sources(fim_core PRIVATE src/fs/fs_win32.c)
-  target_link_libraries(fim_core PRIVATE shell32)
+  target_link_libraries(fim_core PRIVATE ntdll shell32)
 else()
   target_sources(fim_core PRIVATE src/fs/fs_posix.c)
 endif()

@@ -3,7 +3,8 @@
 
 /*
  * The only platform boundary. fs_posix.c and fs_win32.c implement this interface; nothing else
- * may contain platform-specific code. All paths are UTF-8 on Windows and raw bytes on POSIX.
+ * may contain platform-specific code. Paths and names have the internal form that core/path.h
+ * describes.
  */
 
 #include <stdbool.h>
@@ -12,33 +13,98 @@
 
 #include "core/status.h"
 
+typedef enum {
+    FIM_TYPE_REGULAR,
+    FIM_TYPE_DIRECTORY,
+    FIM_TYPE_SYMLINK, /* also Windows junctions and other reparse points that act as links */
+    FIM_TYPE_FIFO,
+    FIM_TYPE_SOCKET,
+    FIM_TYPE_CHAR_DEVICE,
+    FIM_TYPE_BLOCK_DEVICE,
+    FIM_TYPE_OTHER
+} fim_file_type;
+
+typedef struct {
+    int64_t seconds; /* since 1970-01-01 UTC */
+    uint32_t nanoseconds;
+} fim_time;
+
+typedef struct {
+    fim_file_type type;
+    uint64_t volume;
+    uint64_t file_id[2]; /* with volume, identifies the object */
+    uint64_t size;
+    uint64_t link_count;
+    fim_time modified;
+    fim_time changed; /* last change to content or metadata; programs cannot set it directly */
+
+    /* Fields that some platforms do not have are never invented. */
+    bool has_mode; /* mode, uid and gid */
+    uint32_t mode; /* permission bits including setuid, setgid and sticky */
+    uint32_t uid;
+    uint32_t gid;
+    bool has_attributes;
+    uint32_t attributes; /* Windows file attributes */
+} fim_metadata;
+
+/* An object that has been classified and, if it is a regular file or directory, opened. */
 typedef struct {
     intptr_t handle;
-} fim_file;
+    bool is_open;
+    bool followed_link;    /* the name is a link, and this is its destination */
+    fim_metadata metadata; /* read from the handle if is_open */
+    char *link_target;     /* text of a link that was not followed; NULL if it has none */
+} fim_node;
 
 /*
- * Opens a regular file for reading. The type is checked on the open handle, never by path, and
- * anything other than a regular file is closed again without being read. If follow_symlinks is
- * false and the final path component is a link, returns FIM_ERR_IS_SYMLINK.
+ * Classifies an object and opens it if it is a regular file or a directory. Links that are not
+ * followed and special files are never opened. parent is an open directory and name one of its
+ * entries; or parent is NULL and name is any path.
+ *
+ * The object is looked up once to find its type and again to open it. If the opened object is not
+ * the one that was classified, returns FIM_ERR_CHANGED. On success the caller calls fim_fs_close.
  */
-fim_status fim_fs_open(const char *path, bool follow_symlinks, fim_file *file);
+fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_symlinks,
+                          fim_node *node);
 
-/* Reads up to size bytes. Success with *bytes_read == 0 means end of file. */
-fim_status fim_fs_read(fim_file *file, void *buffer, size_t size, size_t *bytes_read);
+/* Reads up to size bytes of a file. Success with *bytes_read == 0 means end of file. */
+fim_status fim_fs_read(fim_node *node, void *buffer, size_t size, size_t *bytes_read);
 
-fim_status fim_fs_close(fim_file *file);
+/* Reads current metadata from the open handle. */
+fim_status fim_fs_metadata(const fim_node *node, fim_metadata *metadata);
 
 /*
- * Returns the stored target of a symbolic link, for display only. *target is NULL if path is not
- * a link; otherwise the caller frees it.
+ * Returns the absolute path of the object that the open handle refers to, for display. *path is
+ * NULL if the system cannot tell. Returns FIM_ERR_CHANGED if that name has been deleted. The
+ * caller frees *path.
  */
-fim_status fim_fs_read_link(const char *path, char **target);
+fim_status fim_fs_handle_path(const fim_node *node, char **path);
+
+/* Releases the node, which need not be open. */
+fim_status fim_fs_close(fim_node *node);
+
+typedef struct {
+    char *name;
+    bool is_directory; /* as fim_fs_open_at would classify it; false if it cannot tell */
+} fim_dir_entry;
+
+typedef struct {
+    fim_dir_entry *entries;
+    size_t count;
+} fim_dir_list;
 
 /*
- * Replaces main's arguments with a form usable as paths by this interface (UTF-8 on Windows,
- * unchanged elsewhere). On success, release them with fim_fs_args_free.
+ * Lists an open directory through its handle, in no particular order and without "." and "..".
+ * On success the caller frees the list with fim_fs_list_free.
  */
-fim_status fim_fs_args_init(int *argc, char ***argv);
+fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list);
+void fim_fs_list_free(fim_dir_list *list);
+
+/*
+ * Prepares the process and replaces main's arguments with a form usable as paths by this
+ * interface. On success, release the arguments with fim_fs_args_free.
+ */
+fim_status fim_fs_init(int *argc, char ***argv);
 void fim_fs_args_free(int argc, char **argv);
 
 #endif

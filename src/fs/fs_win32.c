@@ -3,14 +3,32 @@
 
 #include "fs/fs.h"
 
-#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include <windows.h>
 
 #include <shellapi.h>
 #include <winioctl.h>
+#include <winternl.h>
+
+#include "core/path.h"
+
+#define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+
+/* NTSTATUS values that ntstatus.h defines; it cannot be included together with windows.h. */
+#define NT_DELETE_PENDING 0xC0000056UL
+#define NT_FILE_IS_A_DIRECTORY 0xC00000BAUL
+#define NT_NOT_A_DIRECTORY 0xC0000103UL
+
+/* Reparse tags that some SDK versions lack. */
+#define TAG_AF_UNIX 0x80000023UL
+#define TAG_WSL_FIFO 0x80000024UL
+#define TAG_WSL_CHAR_DEVICE 0x80000025UL
+#define TAG_WSL_BLOCK_DEVICE 0x80000026UL
+#define TAG_CLOUD 0x9000001AUL
+#define TAG_CLOUD_VARIANTS 0x0000F000UL
 
 static fim_status status_from_win32(DWORD error) {
     switch (error) {
@@ -21,6 +39,7 @@ static fim_status status_from_win32(DWORD error) {
     case ERROR_INVALID_DRIVE:
     case ERROR_BAD_NETPATH:
     case ERROR_BAD_NET_NAME:
+    case ERROR_DIRECTORY:
         return FIM_ERR_NOT_FOUND;
     case ERROR_ACCESS_DENIED:
         return FIM_ERR_PERMISSION;
@@ -31,8 +50,8 @@ static fim_status status_from_win32(DWORD error) {
         return FIM_ERR_SYMLINK_LOOP;
     case ERROR_FILENAME_EXCED_RANGE:
         return FIM_ERR_NAME_TOO_LONG;
-    case ERROR_NO_UNICODE_TRANSLATION:
-        return FIM_ERR_NAME_ENCODING;
+    case ERROR_TOO_MANY_OPEN_FILES:
+        return FIM_ERR_TOO_MANY_OPEN;
     case ERROR_NOT_ENOUGH_MEMORY:
     case ERROR_OUTOFMEMORY:
         return FIM_ERR_NO_MEMORY;
@@ -41,145 +60,266 @@ static fim_status status_from_win32(DWORD error) {
     }
 }
 
-static fim_status utf8_to_wide(const char *text, wchar_t **wide) {
-    *wide = NULL;
-    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
-    if (length <= 0) {
-        return status_from_win32(GetLastError());
-    }
-    wchar_t *buffer = calloc((size_t)length, sizeof *buffer);
-    if (buffer == NULL) {
-        return FIM_ERR_NO_MEMORY;
-    }
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, buffer, length) != length) {
-        free(buffer);
-        return FIM_ERR_NAME_ENCODING;
-    }
-    *wide = buffer;
-    return FIM_OK;
-}
-
-/* Converts exactly length UTF-16 units; the result is NUL-terminated. */
-static fim_status wide_to_utf8(const wchar_t *wide, size_t length, char **text) {
-    *text = NULL;
-    if (length > INT_MAX) {
-        return FIM_ERR_NAME_TOO_LONG;
-    }
-    int size = 0;
-    if (length > 0) {
-        size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)length, NULL, 0, NULL,
-                                   NULL);
-        if (size <= 0) {
-            return status_from_win32(GetLastError());
-        }
-    }
-    char *buffer = calloc((size_t)size + 1, 1);
-    if (buffer == NULL) {
-        return FIM_ERR_NO_MEMORY;
-    }
-    if (length > 0 && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)length, buffer,
-                                          size, NULL, NULL) != size) {
-        free(buffer);
-        return FIM_ERR_NAME_ENCODING;
-    }
-    *text = buffer;
-    return FIM_OK;
-}
-
-static fim_status open_path(const char *path, DWORD access, DWORD flags, HANDLE *handle) {
-    wchar_t *wide;
-    fim_status status = utf8_to_wide(path, &wide);
-    if (status != FIM_OK) {
-        return status;
-    }
-    *handle = CreateFileW(wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                          NULL, OPEN_EXISTING, flags, NULL);
-    if (*handle == INVALID_HANDLE_VALUE) {
-        status = status_from_win32(GetLastError());
-    }
-    free(wide);
+static fim_status to_wide(const char *text, wchar_t **wide, size_t *length) {
+    uint16_t *units;
+    fim_status status = fim_path_to_utf16(text, &units, length);
+    *wide = (wchar_t *)units;
     return status;
 }
 
-static fim_status check_regular_file(HANDLE handle, bool follow_symlinks) {
-    BY_HANDLE_FILE_INFORMATION info;
-    if (GetFileType(handle) != FILE_TYPE_DISK) {
-        return FIM_ERR_SPECIAL_FILE;
-    }
-    if (!GetFileInformationByHandle(handle, &info)) {
-        return status_from_win32(GetLastError());
-    }
-    if (!follow_symlinks && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return FIM_ERR_IS_SYMLINK;
-    }
-    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        return FIM_ERR_IS_DIRECTORY;
-    }
-    return FIM_OK;
+static fim_status from_wide(const wchar_t *wide, size_t length, char **text) {
+    return fim_path_from_utf16((const uint16_t *)wide, length, text);
 }
 
 /*
- * Without FILE_FLAG_BACKUP_SEMANTICS, opening a directory fails with "access denied". This finds
- * the real reason. It only chooses the message: the open has already failed, and this handle
- * cannot read file contents.
+ * Makes a command-line path absolute and gives it the prefix that lifts the MAX_PATH limit. The
+ * prefix also turns off all other interpretation, so GetFullPathNameW must come first.
  */
-static fim_status explain_denied(const char *path, bool follow_symlinks) {
-    HANDLE handle;
-    DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
-    if (!follow_symlinks) {
-        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+static fim_status to_long_path(const char *path, wchar_t **long_path) {
+    static const wchar_t prefix[] = L"\\\\?\\";
+    static const wchar_t unc_prefix[] = L"\\\\?\\UNC\\";
+    enum { PREFIX_ROOM = sizeof unc_prefix / sizeof unc_prefix[0] };
+    *long_path = NULL;
+
+    wchar_t *wide;
+    size_t length;
+    fim_status status = to_wide(path, &wide, &length);
+    if (status != FIM_OK) {
+        return status;
     }
-    if (open_path(path, FILE_READ_ATTRIBUTES, flags, &handle) != FIM_OK) {
-        return FIM_ERR_PERMISSION;
+    if (length == 0) {
+        free(wide);
+        return FIM_ERR_NOT_FOUND;
     }
-    fim_status status = check_regular_file(handle, follow_symlinks);
-    (void)CloseHandle(handle);
-    return status == FIM_ERR_IS_DIRECTORY || status == FIM_ERR_IS_SYMLINK ? status
-                                                                          : FIM_ERR_PERMISSION;
+
+    DWORD size = GetFullPathNameW(wide, 0, NULL, NULL);
+    if (size == 0) {
+        status = status_from_win32(GetLastError());
+        free(wide);
+        return status;
+    }
+    wchar_t *buffer = calloc((size_t)size + PREFIX_ROOM, sizeof *buffer);
+    if (buffer == NULL) {
+        free(wide);
+        return FIM_ERR_NO_MEMORY;
+    }
+    wchar_t *full = buffer + PREFIX_ROOM;
+    DWORD written = GetFullPathNameW(wide, size, full, NULL);
+    free(wide);
+    if (written == 0 || written >= size) {
+        free(buffer);
+        return FIM_ERR_IO;
+    }
+
+    const wchar_t *added = prefix;
+    const wchar_t *rest = full;
+    if (wcsncmp(full, L"\\\\?\\", 4) == 0 || wcsncmp(full, L"\\\\.\\", 4) == 0) {
+        added = L""; /* already prefixed, or a device such as NUL */
+    } else if (wcsncmp(full, L"\\\\", 2) == 0) {
+        added = unc_prefix;
+        rest = full + 2;
+    }
+    size_t added_length = wcslen(added);
+    memcpy(buffer, added, added_length * sizeof *buffer);
+    memmove(buffer + added_length, rest, (wcslen(rest) + 1) * sizeof *buffer);
+    *long_path = buffer;
+    return FIM_OK;
 }
 
-fim_status fim_fs_open(const char *path, bool follow_symlinks, fim_file *file) {
-    HANDLE handle;
-    /* Never FILE_FLAG_BACKUP_SEMANTICS here: with backup privilege enabled, which some shells do
-     * for administrators, it would bypass the file's read permissions. */
-    DWORD flags = FILE_FLAG_SEQUENTIAL_SCAN;
+typedef enum { OPEN_PROBE, OPEN_FILE, OPEN_DIRECTORY } open_purpose;
+
+static DWORD access_for(open_purpose purpose) {
+    switch (purpose) {
+    case OPEN_FILE:
+        return FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    case OPEN_DIRECTORY:
+        return FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    default:
+        return FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    }
+}
+
+static fim_status open_path(const wchar_t *path, open_purpose purpose, bool follow_symlinks,
+                            HANDLE *handle) {
+    /* CreateFileW opens directories only with FILE_FLAG_BACKUP_SEMANTICS. It must not be used for
+     * file content: with backup privilege enabled, which some shells do for administrators, it
+     * would bypass the file's read permissions. */
+    DWORD flags = purpose == OPEN_FILE ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS;
     if (!follow_symlinks) {
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
-    fim_status status = open_path(path, GENERIC_READ, flags, &handle);
-    if (status == FIM_ERR_PERMISSION) {
-        return explain_denied(path, follow_symlinks);
+    *handle = CreateFileW(path, access_for(purpose), SHARE_ALL, NULL, OPEN_EXISTING, flags, NULL);
+    return *handle == INVALID_HANDLE_VALUE ? status_from_win32(GetLastError()) : FIM_OK;
+}
+
+/*
+ * Opens an entry relative to its open parent directory, which is what openat does on POSIX. No
+ * path is looked up again, so replacing a parent directory cannot redirect FIM.
+ */
+static fim_status open_child(HANDLE parent, const wchar_t *name, size_t length,
+                             open_purpose purpose, bool follow_symlinks, HANDLE *handle) {
+    *handle = INVALID_HANDLE_VALUE;
+    if (length > (size_t)MAXUSHORT / sizeof(wchar_t)) {
+        return FIM_ERR_NAME_TOO_LONG;
     }
+    UNICODE_STRING object_name;
+    object_name.Buffer = (wchar_t *)name;
+    object_name.Length = (USHORT)(length * sizeof(wchar_t));
+    object_name.MaximumLength = object_name.Length;
+
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &object_name, 0, parent, NULL);
+
+    ULONG options = FILE_SYNCHRONOUS_IO_NONALERT;
+    if (purpose == OPEN_FILE) {
+        options |= FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY;
+    } else if (purpose == OPEN_DIRECTORY) {
+        options |= FILE_DIRECTORY_FILE;
+    }
+    if (!follow_symlinks) {
+        options |= FILE_OPEN_REPARSE_POINT;
+    }
+
+    IO_STATUS_BLOCK io_status;
+    HANDLE opened = NULL;
+    NTSTATUS result = NtCreateFile(&opened, access_for(purpose), &attributes, &io_status, NULL, 0,
+                                   SHARE_ALL, FILE_OPEN, options, NULL, 0);
+    if (result >= 0) {
+        *handle = opened;
+        return FIM_OK;
+    }
+    switch ((ULONG)result) {
+    case NT_DELETE_PENDING:
+        return FIM_ERR_NOT_FOUND;
+    case NT_FILE_IS_A_DIRECTORY:
+    case NT_NOT_A_DIRECTORY:
+        return FIM_ERR_CHANGED; /* not what the probe found */
+    default:
+        return status_from_win32(RtlNtStatusToDosError(result));
+    }
+}
+
+/* A name to look up, either as an entry of an open directory or as a path. */
+typedef struct {
+    HANDLE parent; /* NULL for a path */
+    wchar_t *text;
+    size_t length;
+} lookup;
+
+static fim_status lookup_init(const fim_node *parent, const char *name, lookup *target) {
+    *target = (lookup){0};
+    if (parent == NULL) {
+        return to_long_path(name, &target->text);
+    }
+    target->parent = (HANDLE)parent->handle;
+    return to_wide(name, &target->text, &target->length);
+}
+
+static fim_status lookup_open(const lookup *target, open_purpose purpose, bool follow_symlinks,
+                              HANDLE *handle) {
+    return target->parent == NULL ? open_path(target->text, purpose, follow_symlinks, handle)
+                                  : open_child(target->parent, target->text, target->length,
+                                               purpose, follow_symlinks, handle);
+}
+
+static fim_status classify_reparse_point(DWORD tag, DWORD attributes, fim_file_type *type) {
+    switch (tag) {
+    case TAG_AF_UNIX:
+        *type = FIM_TYPE_SOCKET;
+        return FIM_OK;
+    case TAG_WSL_FIFO:
+        *type = FIM_TYPE_FIFO;
+        return FIM_OK;
+    case TAG_WSL_CHAR_DEVICE:
+        *type = FIM_TYPE_CHAR_DEVICE;
+        return FIM_OK;
+    case TAG_WSL_BLOCK_DEVICE:
+        *type = FIM_TYPE_BLOCK_DEVICE;
+        return FIM_OK;
+    default:
+        break;
+    }
+    if (IsReparseTagNameSurrogate(tag)) {
+        *type = FIM_TYPE_SYMLINK;
+        return FIM_OK;
+    }
+    if ((tag & ~TAG_CLOUD_VARIANTS) == TAG_CLOUD) {
+        /* OneDrive and similar: ordinary content that the system fetches when it is read. */
+        *type =
+            (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? FIM_TYPE_DIRECTORY : FIM_TYPE_REGULAR;
+        return FIM_OK;
+    }
+    /* Real content that FIM would read incorrectly, for example a deduplicated file. */
+    return FIM_ERR_UNSUPPORTED_REPARSE;
+}
+
+static fim_status classify(HANDLE handle, DWORD attributes, fim_file_type *type) {
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        FILE_ATTRIBUTE_TAG_INFO info;
+        if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof info)) {
+            return status_from_win32(GetLastError());
+        }
+        return classify_reparse_point(info.ReparseTag, attributes, type);
+    }
+    *type = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? FIM_TYPE_DIRECTORY : FIM_TYPE_REGULAR;
+    return FIM_OK;
+}
+
+/* Converts 100 ns intervals since 1601-01-01. */
+static fim_time time_from_ticks(LONGLONG ticks) {
+    const LONGLONG ticks_per_second = 10000000;
+    const LONGLONG epoch_difference = 11644473600;
+    LONGLONG seconds = ticks / ticks_per_second;
+    LONGLONG rest = ticks % ticks_per_second;
+    if (rest < 0) {
+        rest += ticks_per_second;
+        seconds--;
+    }
+    return (fim_time){.seconds = seconds - epoch_difference, .nanoseconds = (uint32_t)rest * 100};
+}
+
+static fim_status read_metadata(HANDLE handle, fim_metadata *metadata) {
+    *metadata = (fim_metadata){0};
+    switch (GetFileType(handle)) {
+    case FILE_TYPE_DISK:
+        break;
+    case FILE_TYPE_CHAR:
+        metadata->type = FIM_TYPE_CHAR_DEVICE;
+        return FIM_OK;
+    case FILE_TYPE_PIPE:
+        metadata->type = FIM_TYPE_FIFO;
+        return FIM_OK;
+    default:
+        metadata->type = FIM_TYPE_OTHER;
+        return FIM_OK;
+    }
+
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_BASIC_INFO times;
+    if (!GetFileInformationByHandle(handle, &info) ||
+        !GetFileInformationByHandleEx(handle, FileBasicInfo, &times, sizeof times)) {
+        return status_from_win32(GetLastError());
+    }
+    fim_status status = classify(handle, info.dwFileAttributes, &metadata->type);
     if (status != FIM_OK) {
         return status;
     }
 
-    status = check_regular_file(handle, follow_symlinks);
-    if (status != FIM_OK) {
-        (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
-        return status;
+    metadata->volume = info.dwVolumeSerialNumber;
+    metadata->file_id[0] = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    FILE_ID_INFO id;
+    /* ReFS needs all 128 bits; other filesystems may not support this query. */
+    if (GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof id)) {
+        metadata->volume = id.VolumeSerialNumber;
+        memcpy(metadata->file_id, &id.FileId, sizeof metadata->file_id);
     }
-
-    file->handle = (intptr_t)handle;
+    metadata->size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    metadata->link_count = info.nNumberOfLinks;
+    metadata->modified = time_from_ticks(times.LastWriteTime.QuadPart);
+    metadata->changed = time_from_ticks(times.ChangeTime.QuadPart);
+    metadata->has_attributes = true;
+    metadata->attributes = info.dwFileAttributes;
     return FIM_OK;
-}
-
-fim_status fim_fs_read(fim_file *file, void *buffer, size_t size, size_t *bytes_read) {
-    DWORD request = size > MAXDWORD ? MAXDWORD : (DWORD)size;
-    DWORD count = 0;
-    *bytes_read = 0;
-    if (!ReadFile((HANDLE)file->handle, buffer, request, &count, NULL)) {
-        DWORD error = GetLastError();
-        return error == ERROR_HANDLE_EOF ? FIM_OK : status_from_win32(error);
-    }
-    *bytes_read = count;
-    return FIM_OK;
-}
-
-fim_status fim_fs_close(fim_file *file) {
-    BOOL closed = CloseHandle((HANDLE)file->handle);
-    file->handle = (intptr_t)INVALID_HANDLE_VALUE;
-    return closed ? FIM_OK : status_from_win32(GetLastError());
 }
 
 static size_t read_u16(const unsigned char *data) {
@@ -205,7 +345,7 @@ static fim_status parse_reparse_target(const unsigned char *data, size_t size, c
     } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
         names = 16;
     } else {
-        return FIM_OK; /* a reparse point, but not a link */
+        return FIM_OK; /* a link of a kind whose target FIM cannot read */
     }
     if (size < names) {
         return FIM_ERR_IO;
@@ -226,45 +366,289 @@ static fim_status parse_reparse_target(const unsigned char *data, size_t size, c
         return FIM_ERR_NO_MEMORY;
     }
     memcpy(wide, data + names + offset, length);
-    fim_status status = wide_to_utf8(wide, length / sizeof(wchar_t), target);
+    fim_status status = from_wide(wide, length / sizeof(wchar_t), target);
     free(wide);
     return status;
 }
 
-fim_status fim_fs_read_link(const char *path, char **target) {
-    *target = NULL;
-
-    HANDLE handle;
-    fim_status status =
-        open_path(path, FILE_READ_ATTRIBUTES,
-                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, &handle);
-    if (status != FIM_OK) {
-        return status;
-    }
-
+static fim_status read_link(HANDLE handle, char **target) {
     unsigned char *data = malloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
     if (data == NULL) {
-        status = FIM_ERR_NO_MEMORY;
-    } else {
-        DWORD size = 0;
-        if (DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, NULL, 0, data,
-                            MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &size, NULL)) {
-            status = parse_reparse_target(data, size, target);
-        } else {
-            DWORD error = GetLastError();
-            /* The last three come from devices and filesystems without reparse points. */
-            if (error != ERROR_NOT_A_REPARSE_POINT && error != ERROR_INVALID_FUNCTION &&
-                error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED) {
-                status = status_from_win32(error);
-            }
-        }
-        free(data);
+        return FIM_ERR_NO_MEMORY;
     }
-    (void)CloseHandle(handle);
+    DWORD size = 0;
+    fim_status status;
+    if (DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, NULL, 0, data,
+                        MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &size, NULL)) {
+        status = parse_reparse_target(data, size, target);
+    } else {
+        DWORD error = GetLastError();
+        status = error == ERROR_NOT_A_REPARSE_POINT ? FIM_ERR_CHANGED : status_from_win32(error);
+    }
+    free(data);
     return status;
 }
 
-fim_status fim_fs_args_init(int *argc, char ***argv) {
+/*
+ * Looks at a name through a handle that cannot read content. *is_link tells whether the name
+ * itself is a link. link_target may be NULL; otherwise it receives the text of a link that is not
+ * followed.
+ */
+static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata *metadata,
+                        bool *is_link, char **link_target) {
+    HANDLE handle;
+    fim_status status = lookup_open(target, OPEN_PROBE, false, &handle);
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = read_metadata(handle, metadata);
+    *is_link = status == FIM_OK && metadata->type == FIM_TYPE_SYMLINK;
+    if (*is_link && !follow_symlinks && link_target != NULL) {
+        status = read_link(handle, link_target);
+    }
+    (void)CloseHandle(handle);
+    if (!*is_link || !follow_symlinks) {
+        return status;
+    }
+
+    status = lookup_open(target, OPEN_PROBE, true, &handle);
+    if (status == FIM_OK) {
+        status = read_metadata(handle, metadata);
+        (void)CloseHandle(handle);
+    }
+    return status;
+}
+
+static bool same_object(const fim_metadata *a, const fim_metadata *b) {
+    return a->type == b->type && a->volume == b->volume && a->file_id[0] == b->file_id[0] &&
+           a->file_id[1] == b->file_id[1];
+}
+
+static fim_status open_content(const lookup *target, fim_node *node) {
+    open_purpose purpose = node->metadata.type == FIM_TYPE_DIRECTORY ? OPEN_DIRECTORY : OPEN_FILE;
+    HANDLE handle;
+    fim_status status = lookup_open(target, purpose, node->followed_link, &handle);
+    if (status != FIM_OK) {
+        return status;
+    }
+    fim_metadata actual;
+    status = read_metadata(handle, &actual);
+    if (status == FIM_OK && !same_object(&node->metadata, &actual)) {
+        status = FIM_ERR_CHANGED;
+    }
+    if (status != FIM_OK) {
+        (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
+        return status;
+    }
+    node->metadata = actual;
+    node->handle = (intptr_t)handle;
+    node->is_open = true;
+    return FIM_OK;
+}
+
+fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_symlinks,
+                          fim_node *node) {
+    *node = (fim_node){.handle = (intptr_t)INVALID_HANDLE_VALUE};
+
+    lookup target;
+    fim_status status = lookup_init(parent, name, &target);
+    if (status != FIM_OK) {
+        return status;
+    }
+    bool is_link;
+    status = probe(&target, follow_symlinks, &node->metadata, &is_link, &node->link_target);
+    if (status == FIM_OK) {
+        node->followed_link = is_link && follow_symlinks;
+        if (node->metadata.type == FIM_TYPE_REGULAR || node->metadata.type == FIM_TYPE_DIRECTORY) {
+            status = open_content(&target, node);
+        }
+    }
+    free(target.text);
+    return status;
+}
+
+fim_status fim_fs_read(fim_node *node, void *buffer, size_t size, size_t *bytes_read) {
+    DWORD request = size > MAXDWORD ? MAXDWORD : (DWORD)size;
+    DWORD count = 0;
+    *bytes_read = 0;
+    if (!ReadFile((HANDLE)node->handle, buffer, request, &count, NULL)) {
+        DWORD error = GetLastError();
+        return error == ERROR_HANDLE_EOF ? FIM_OK : status_from_win32(error);
+    }
+    *bytes_read = count;
+    return FIM_OK;
+}
+
+fim_status fim_fs_metadata(const fim_node *node, fim_metadata *metadata) {
+    return read_metadata((HANDLE)node->handle, metadata);
+}
+
+/* Returns NULL with *status set to FIM_OK if the system cannot provide this kind of name. */
+static wchar_t *final_path(HANDLE handle, DWORD flags, fim_status *status) {
+    *status = FIM_OK;
+    DWORD size = GetFinalPathNameByHandleW(handle, NULL, 0, flags);
+    while (size > 0) {
+        wchar_t *buffer = calloc((size_t)size + 1, sizeof *buffer);
+        if (buffer == NULL) {
+            *status = FIM_ERR_NO_MEMORY;
+            return NULL;
+        }
+        DWORD length = GetFinalPathNameByHandleW(handle, buffer, size + 1, flags);
+        if (length > 0 && length <= size) {
+            return buffer;
+        }
+        free(buffer);
+        size = length; /* renamed to something longer, or failed */
+    }
+    return NULL;
+}
+
+fim_status fim_fs_handle_path(const fim_node *node, char **path) {
+    *path = NULL;
+    HANDLE handle = (HANDLE)node->handle;
+
+    FILE_STANDARD_INFO info;
+    if (GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof info) &&
+        (info.DeletePending || info.NumberOfLinks == 0)) {
+        return FIM_ERR_CHANGED;
+    }
+
+    fim_status status;
+    wchar_t *wide = final_path(handle, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, &status);
+    if (wide == NULL && status == FIM_OK) {
+        /* Normalizing short names needs access to every parent directory. */
+        wide = final_path(handle, FILE_NAME_OPENED | VOLUME_NAME_DOS, &status);
+    }
+    if (wide == NULL) {
+        return status;
+    }
+
+    wchar_t *shown = wide;
+    if (wcsncmp(shown, L"\\\\?\\UNC\\", 8) == 0) {
+        shown += 6;
+        shown[0] = L'\\'; /* "\\?\UNC\server" is shown as "\\server" */
+    } else if (wcsncmp(shown, L"\\\\?\\", 4) == 0) {
+        shown += 4;
+    }
+    status = from_wide(shown, wcslen(shown), path);
+    free(wide);
+    return status;
+}
+
+fim_status fim_fs_close(fim_node *node) {
+    free(node->link_target);
+    node->link_target = NULL;
+    if (!node->is_open) {
+        return FIM_OK;
+    }
+    BOOL closed = CloseHandle((HANDLE)node->handle);
+    node->handle = (intptr_t)INVALID_HANDLE_VALUE;
+    node->is_open = false;
+    return closed ? FIM_OK : status_from_win32(GetLastError());
+}
+
+static bool entry_is_directory(const fim_node *directory, const FILE_FULL_DIR_INFO *info,
+                               const char *name, bool follow_symlinks) {
+    fim_file_type type = FIM_TYPE_OTHER;
+    if ((info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        return (info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    /* For a reparse point, EaSize holds the tag. */
+    if (classify_reparse_point(info->EaSize, info->FileAttributes, &type) != FIM_OK) {
+        return false;
+    }
+    if (type != FIM_TYPE_SYMLINK || !follow_symlinks) {
+        return type == FIM_TYPE_DIRECTORY;
+    }
+
+    lookup target;
+    fim_metadata metadata;
+    bool is_link;
+    bool result = lookup_init(directory, name, &target) == FIM_OK &&
+                  probe(&target, true, &metadata, &is_link, NULL) == FIM_OK &&
+                  metadata.type == FIM_TYPE_DIRECTORY;
+    free(target.text);
+    return result;
+}
+
+static fim_status append_entry(const fim_node *directory, const FILE_FULL_DIR_INFO *info,
+                               bool follow_symlinks, fim_dir_list *list, size_t *capacity) {
+    size_t length = info->FileNameLength / sizeof(wchar_t);
+    const wchar_t *wide = info->FileName;
+    if ((length == 1 && wide[0] == L'.') || (length == 2 && wide[0] == L'.' && wide[1] == L'.')) {
+        return FIM_OK;
+    }
+    if (list->count == *capacity) {
+        size_t grown = *capacity == 0 ? 64 : *capacity * 2;
+        if (grown > SIZE_MAX / sizeof *list->entries) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        fim_dir_entry *entries = realloc(list->entries, grown * sizeof *entries);
+        if (entries == NULL) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        list->entries = entries;
+        *capacity = grown;
+    }
+    char *name;
+    fim_status status = from_wide(wide, length, &name);
+    if (status != FIM_OK) {
+        return status;
+    }
+    list->entries[list->count++] = (fim_dir_entry){
+        .name = name,
+        .is_directory = entry_is_directory(directory, info, name, follow_symlinks),
+    };
+    return FIM_OK;
+}
+
+fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list) {
+    enum { BUFFER_SIZE = 65536 };
+    *list = (fim_dir_list){0};
+    unsigned char *buffer = malloc(BUFFER_SIZE);
+    if (buffer == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+
+    size_t capacity = 0;
+    fim_status status = FIM_OK;
+    FILE_INFO_BY_HANDLE_CLASS request = FileFullDirectoryRestartInfo;
+    while (status == FIM_OK) {
+        if (!GetFileInformationByHandleEx((HANDLE)directory->handle, request, buffer,
+                                          BUFFER_SIZE)) {
+            DWORD error = GetLastError();
+            if (error != ERROR_NO_MORE_FILES) {
+                status = status_from_win32(error);
+            }
+            break;
+        }
+        request = FileFullDirectoryInfo;
+        const unsigned char *position = buffer;
+        for (;;) {
+            const FILE_FULL_DIR_INFO *info = (const FILE_FULL_DIR_INFO *)position;
+            status = append_entry(directory, info, follow_symlinks, list, &capacity);
+            if (status != FIM_OK || info->NextEntryOffset == 0) {
+                break;
+            }
+            position += info->NextEntryOffset;
+        }
+    }
+    free(buffer);
+    if (status != FIM_OK) {
+        fim_fs_list_free(list);
+    }
+    return status;
+}
+
+void fim_fs_list_free(fim_dir_list *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->entries[i].name);
+    }
+    free(list->entries);
+    *list = (fim_dir_list){0};
+}
+
+fim_status fim_fs_init(int *argc, char ***argv) {
     int count = 0;
     wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
     if (wide == NULL) {
@@ -277,7 +661,7 @@ fim_status fim_fs_args_init(int *argc, char ***argv) {
         status = FIM_ERR_NO_MEMORY;
     }
     for (int i = 0; status == FIM_OK && i < count; i++) {
-        status = wide_to_utf8(wide[i], wcslen(wide[i]), &args[i]);
+        status = from_wide(wide[i], wcslen(wide[i]), &args[i]);
     }
     (void)LocalFree(wide);
 

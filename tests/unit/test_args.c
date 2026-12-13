@@ -15,7 +15,7 @@ static fim_status parse(char **argv, int argc) {
 
 static void check_usage_error(fim_status status, const char *message, const char *subject) {
     CHECK(status == FIM_ERR_USAGE);
-    CHECK(args.files == NULL);
+    CHECK(args.files == NULL && args.excludes == NULL);
     CHECK_STR(error.message, message);
     if (subject == NULL) {
         CHECK(error.subject == NULL);
@@ -60,6 +60,24 @@ static void test_hash(void) {
     CHECK_STR(args.files[3], "--");
 }
 
+static void test_hash_traversal_options(void) {
+    CHECK(PARSE("hash", "one") == FIM_OK);
+    CHECK(!args.cross_mounts && !args.exclude_ignore_case && args.exclude_count == 0);
+
+    CHECK(PARSE("hash", "-e", "*.log", "--cross-mounts", "one", "--exclude", "a/", "--exclude=-x",
+                "--exclude-icase") == FIM_OK);
+    CHECK(args.cross_mounts && args.exclude_ignore_case);
+    CHECK(args.file_count == 1);
+    CHECK(args.exclude_count == 3);
+    CHECK_STR(args.excludes[0], "*.log");
+    CHECK_STR(args.excludes[1], "a/");
+    CHECK_STR(args.excludes[2], "-x");
+
+    check_usage_error(PARSE("hash", "one", "-e"), "missing value for option", "-e");
+    check_usage_error(PARSE("hash", "-e", "!a", "one"), "invalid exclusion pattern", "!a");
+    check_usage_error(PARSE("hash", "--exclude=", "one"), "invalid exclusion pattern", "");
+}
+
 static void test_hash_errors(void) {
     check_usage_error(PARSE("hash"), "no files given", NULL);
     check_usage_error(PARSE("hash", "--"), "no files given", NULL);
@@ -77,6 +95,7 @@ static void test_hash_errors(void) {
 int main(void) {
     test_commands();
     test_hash();
+    test_hash_traversal_options();
     test_hash_errors();
     fim_args_free(&args);
     return TEST_RESULT();

@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/exclude.h"
+
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
     error->message = message;
     error->subject = subject;
@@ -29,10 +31,40 @@ static fim_status parse_command(const char *word, fim_args *args, fim_args_error
     return usage_error(error, word[0] == '-' ? "unknown option" : "unknown command", word);
 }
 
-/* If arg is "<name>=<value>", returns the value. */
-static const char *inline_value(const char *arg, const char *name) {
-    size_t length = strlen(name);
-    return strncmp(arg, name, length) == 0 && arg[length] == '=' ? arg + length + 1 : NULL;
+/*
+ * Matches argv[*index] against an option that takes a value, written "-x value", "--name value" or
+ * "--name=value". *value is NULL if it is another option.
+ */
+static fim_status option_value(int argc, char **argv, int *index, const char *short_name,
+                               const char *long_name, const char **value, fim_args_error *error) {
+    const char *arg = argv[*index];
+    size_t length = strlen(long_name);
+    *value = NULL;
+    if (strncmp(arg, long_name, length) == 0 && arg[length] == '=') {
+        *value = arg + length + 1;
+        return FIM_OK;
+    }
+    if (strcmp(arg, short_name) != 0 && strcmp(arg, long_name) != 0) {
+        return FIM_OK;
+    }
+    if (*index + 1 == argc) {
+        return usage_error(error, "missing value for option", arg);
+    }
+    *value = argv[++*index];
+    return FIM_OK;
+}
+
+static bool parse_flag(const char *arg, fim_args *args) {
+    if (strcmp(arg, "--follow-symlinks") == 0) {
+        args->follow_symlinks = true;
+    } else if (strcmp(arg, "--cross-mounts") == 0) {
+        args->cross_mounts = true;
+    } else if (strcmp(arg, "--exclude-icase") == 0) {
+        args->exclude_ignore_case = true;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 static fim_status parse_hash(int argc, char **argv, fim_args *args, fim_args_error *error) {
@@ -50,24 +82,34 @@ static fim_status parse_hash(int argc, char **argv, fim_args *args, fim_args_err
             options_ended = true;
             continue;
         }
-        if (strcmp(arg, "--follow-symlinks") == 0) {
-            args->follow_symlinks = true;
+        if (parse_flag(arg, args)) {
             continue;
         }
 
-        const char *value = inline_value(arg, "--algorithm");
+        const char *value;
+        fim_status status = option_value(argc, argv, &i, "-a", "--algorithm", &value, error);
+        if (status != FIM_OK) {
+            return status;
+        }
+        if (value != NULL) {
+            if (fim_algorithm_from_name(value, &args->algorithm) != FIM_OK) {
+                return usage_error(error, "unknown algorithm", value);
+            }
+            continue;
+        }
+        status = option_value(argc, argv, &i, "-e", "--exclude", &value, error);
+        if (status != FIM_OK) {
+            return status;
+        }
         if (value == NULL) {
-            if (strcmp(arg, "-a") != 0 && strcmp(arg, "--algorithm") != 0) {
-                return usage_error(error, "unknown option", arg);
-            }
-            if (i + 1 == argc) {
-                return usage_error(error, "missing value for option", arg);
-            }
-            value = argv[++i];
+            return usage_error(error, "unknown option", arg);
         }
-        if (fim_algorithm_from_name(value, &args->algorithm) != FIM_OK) {
-            return usage_error(error, "unknown algorithm", value);
+        status = fim_exclude_check(value);
+        if (status != FIM_OK) {
+            return status == FIM_ERR_USAGE ? usage_error(error, "invalid exclusion pattern", value)
+                                           : status;
         }
+        args->excludes[args->exclude_count++] = value;
     }
 
     if (args->file_count == 0) {
@@ -92,7 +134,9 @@ fim_status fim_args_parse(int argc, char **argv, fim_args *args, fim_args_error 
     }
 
     args->files = calloc((size_t)argc, sizeof *args->files);
-    if (args->files == NULL) {
+    args->excludes = calloc((size_t)argc, sizeof *args->excludes);
+    if (args->files == NULL || args->excludes == NULL) {
+        fim_args_free(args);
         return FIM_ERR_NO_MEMORY;
     }
     status = parse_hash(argc, argv, args, error);
@@ -106,4 +150,7 @@ void fim_args_free(fim_args *args) {
     free(args->files);
     args->files = NULL;
     args->file_count = 0;
+    free(args->excludes);
+    args->excludes = NULL;
+    args->exclude_count = 0;
 }
