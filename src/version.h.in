@@ -1,0 +1,6 @@
+#ifndef FIM_VERSION_H
+#define FIM_VERSION_H
+
+#define FIM_VERSION "@PROJECT_VERSION@"
+
+#endif
