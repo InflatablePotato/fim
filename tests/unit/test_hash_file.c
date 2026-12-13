@@ -3,7 +3,7 @@
 #include "test.h"
 
 static const char file_name[] = "test_hash_file.tmp";
-static const fim_open_options defaults;
+static const fim_open_options defaults = {.follow_symlinks = false};
 static char block[FIM_READ_CHUNK_SIZE + 1];
 
 static void write_file(size_t size) {
