@@ -234,7 +234,11 @@ Exclusion patterns use gitignore-style semantics:
 - `*` matches within one path segment; `**` matches across segments.
 - A pattern without `/` matches at any depth; a leading `/` anchors it to the root.
 - A trailing `/` matches directories only.
-- Matching is case-sensitive by default; `--exclude-icase` switches to case-insensitive.
+- `?` matches one character, `[a-z]` one from a set and `[!a-z]` one outside it, within a segment.
+- `\` makes the next character literal.
+- A `/` inside a pattern also anchors it to the root, as in gitignore.
+- Re-inclusion with `!` is not supported. It and malformed patterns are usage errors, never silently ignored.
+- Matching is case-sensitive by default; `--exclude-icase` ignores the case of ASCII letters.
 - Hidden files are included unless excluded explicitly.
 
 Exclusions are stored in the baseline and reapplied by every scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
@@ -273,7 +277,8 @@ Hashing and signing are different operations: a hash identifies content; a signa
 
 - Symbolic links are recorded as links (with their target string) and never followed by default. `--follow-symlinks` changes this and is recorded in the baseline.
 - POSIX traversal uses `openat`, `fstatat` and `O_NOFOLLOW` relative to an open directory handle, so a path swapped mid-scan cannot redirect FIM.
-- Windows traversal opens with `FILE_FLAG_OPEN_REPARSE_POINT` and records junctions and other reparse points as links.
+- Windows traversal opens each entry relative to its open parent directory with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, the equivalent of `openat` and `O_NOFOLLOW`. Symbolic links, junctions and other name-surrogate reparse points are recorded as links. Cloud-storage placeholders are ordinary files. Any other reparse point, such as a deduplicated file, is a per-file error, because its content cannot be read reliably.
+- When a link is followed, the target shown is the path of the open content handle (`/proc/self/fd`, `F_GETPATH`, `GetFinalPathNameByHandleW`), never the text of the link, so it always names the file that was hashed.
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
 - Paths read from a baseline are validated: no absolute paths, no `..` segments, no NUL bytes. A baseline is untrusted input.
@@ -513,7 +518,7 @@ All application logic is platform-independent; only the filesystem layer has sep
 
 Every layer above `fs.h` compiles unchanged on all three platforms; porting work is confined to the two backend files.
 
-- **Windows paths** are UTF-16 internally and converted to the baseline encoding at the filesystem boundary. All Windows file calls use the wide-character (`W`) APIs, with `\\?\` long-path prefixes for deep trees.
+- **Windows paths** are UTF-16 internally and converted to the baseline encoding at the filesystem boundary. Paths given by the user are opened with the wide-character (`W`) APIs and a `\\?\` long-path prefix; everything inside a tree is opened by name relative to its parent handle with `NtCreateFile`, which has no path-length limit.
 - **Metadata** is returned in one internal structure where each field is either present or marked unsupported. FIM never invents a POSIX mode on Windows or a SID on Linux.
 - **Case and Unicode differences** are handled at comparison time with warnings, not by rewriting stored paths.
 - **macOS** shares the POSIX backend, with small additions for APFS normalisation behaviour and, later, extended attributes.
