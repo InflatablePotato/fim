@@ -13,6 +13,7 @@
 #include <windows.h>
 
 #include <aclapi.h>
+#include <crtdbg.h>
 #include <sddl.h>
 #include <shellapi.h>
 #include <winioctl.h>
@@ -993,7 +994,20 @@ static void expose_placeholders(void) {
     }
 }
 
+/* Debug builds report memory errors in a dialog, which blocks a program that nobody is watching. */
+static void report_errors_as_text(void) {
+#ifdef _DEBUG
+    static const int types[] = {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT};
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+        (void)_CrtSetReportMode(types[i], _CRTDBG_MODE_FILE);
+        (void)_CrtSetReportFile(types[i], _CRTDBG_FILE_STDERR);
+    }
+    (void)_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
+}
+
 fim_status fim_fs_init(int *argc, char ***argv) {
+    report_errors_as_text();
     expose_placeholders();
     fim_status status = disable_backup_privilege();
     if (status != FIM_OK) {

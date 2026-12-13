@@ -292,9 +292,10 @@ fim_status fim_walk(const fim_node *root, const fim_walk_options *options, fim_w
         fim_walk_entry entry = {.path = "", .status = status};
         return visitor(context, &entry);
     }
-    /* The caller keeps the handle and the link text. */
+    /* The caller keeps the handle and the strings, and frees them. */
     dir->node.is_open = false;
     dir->node.link_target = NULL;
+    dir->node.owner_sid = NULL;
     status = walk_from(&w, dir);
     free(w.path);
     return status;
