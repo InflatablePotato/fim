@@ -40,7 +40,7 @@ add_library(fim_core STATIC
 )
 if(WIN32)
   target_sources(fim_core PRIVATE src/fs/fs_win32.c)
-  target_link_libraries(fim_core PRIVATE ntdll shell32)
+  target_link_libraries(fim_core PRIVATE advapi32 ntdll shell32)
 else()
   target_sources(fim_core PRIVATE src/fs/fs_posix.c)
 endif()

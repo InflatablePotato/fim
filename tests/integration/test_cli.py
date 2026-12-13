@@ -181,6 +181,10 @@ class CliTest(unittest.TestCase):
         else:
             self.addCleanup(os.chmod, path, 0o700)
             os.chmod(path, 0)
+        if WINDOWS and os.path.isdir(path):
+            # Python lists directories with backup semantics, so an administrator's shell that
+            # enables backup privilege, like the one in CI, can still list this one.
+            return
         with self.assertRaises(PermissionError):  # the fixture itself must work
             os.listdir(path) if os.path.isdir(path) else open(path, "rb").close()
 

@@ -142,9 +142,8 @@ static DWORD access_for(open_purpose purpose) {
 
 static fim_status open_path(const wchar_t *path, open_purpose purpose, bool follow_symlinks,
                             HANDLE *handle) {
-    /* CreateFileW opens directories only with FILE_FLAG_BACKUP_SEMANTICS. It must not be used for
-     * file content: with backup privilege enabled, which some shells do for administrators, it
-     * would bypass the file's read permissions. */
+    /* CreateFileW opens directories only with FILE_FLAG_BACKUP_SEMANTICS. File content never needs
+     * it, so it is not used there; see disable_backup_privilege. */
     DWORD flags = purpose == OPEN_FILE ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS;
     if (!follow_symlinks) {
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
@@ -649,14 +648,38 @@ void fim_fs_list_free(fim_dir_list *list) {
     *list = (fim_dir_list){0};
 }
 
+/*
+ * Opening a directory by path needs FILE_FLAG_BACKUP_SEMANTICS, which also bypasses permissions if
+ * backup privilege is enabled, as some shells do for administrators. Disabling it in this process
+ * makes every open respect permissions.
+ */
+static fim_status disable_backup_privilege(void) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+        return status_from_win32(GetLastError());
+    }
+    TOKEN_PRIVILEGES change = {.PrivilegeCount = 1}; /* no attributes: disabled */
+    fim_status status = FIM_OK;
+    /* Adjusting also succeeds if the account does not have the privilege. */
+    if (!LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &change.Privileges[0].Luid) ||
+        !AdjustTokenPrivileges(token, FALSE, &change, 0, NULL, NULL)) {
+        status = status_from_win32(GetLastError());
+    }
+    (void)CloseHandle(token);
+    return status;
+}
+
 fim_status fim_fs_init(int *argc, char ***argv) {
+    fim_status status = disable_backup_privilege();
+    if (status != FIM_OK) {
+        return status;
+    }
     int count = 0;
     wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
     if (wide == NULL) {
         return status_from_win32(GetLastError());
     }
 
-    fim_status status = FIM_OK;
     char **args = calloc((size_t)count + 1, sizeof *args);
     if (args == NULL) {
         status = FIM_ERR_NO_MEMORY;
