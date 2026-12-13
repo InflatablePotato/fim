@@ -1,12 +1,12 @@
 # FIM — File Integrity Monitor: Revised Specification
 
-Version 0.2 · Dec 12, 2026
+Version 0.3 · Dec 13, 2026
 
-FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. This is version 0.2 of the specification; it keeps the v0.1 scope and fixes the gaps found in review.
+FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settles the details of baseline format v1 and of the exit codes of `scan`.
 
 | Field | Value |
 | --- | --- |
-| Document version | 0.2 |
+| Document version | 0.3 |
 | Status | Revised proposal |
 | Application type | Command-line security utility |
 | Primary language | C17 |
@@ -164,7 +164,10 @@ Requirements:
 - Output is written to a temporary file in the same directory, flushed, then atomically renamed into place. An interrupted run leaves no partial baseline.
 - Each baseline records its format version, FIM version, algorithm, root path, platform, exclusions, unique ID and creation time.
 - Every file that could not be read is recorded with `status: error` and its reason, so later scans never treat it as deleted.
+- A file that FIM skips by design (a cloud placeholder or a file on a pseudo-filesystem) is recorded with `status: skipped` and its reason. Excluded paths are not recorded; only the patterns are.
 - The header marks the scan as complete only when there were zero errors.
+- `--output` is required. If the baseline is inside the scanned directory, FIM warns that later scans will report it; there is no hidden exception for it.
+- The baseline lists sensitive paths, so on POSIX only its owner can read it. On Windows it inherits the permissions of its directory.
 - Entries are sorted by normalised path for deterministic output and linear-time comparison.
 
 ### 4.3 Integrity scanning
@@ -174,32 +177,47 @@ Requirements:
 | Label | Status | Meaning |
 | --- | --- | --- |
 | `[OK]` | Unchanged | Content and recorded metadata match |
-| `[MOD]` | Modified | Content hash differs |
-| `[META]` | Metadata changed | Content matches; permissions, owner, type or timestamps differ |
-| `[NEW]` | Created | Path not in the baseline |
+| `[MOD]` | Modified | Content hash, type of object or text of a link differs |
+| `[META]` | Metadata changed | Content matches; permissions, owner, hard-link count, timestamps or the destination of a followed link differ |
+| `[NEW]` | Created | Path not in the baseline; or, shown as "no baseline digest", a file that can be read now but was an error or skipped when the baseline was made, so its content was never verified |
 | `[DEL]` | Deleted | Path in the baseline, confirmed absent |
 | `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
 | `[CHG]` | Changed during scan | File changed, or on Windows could have changed, while it was being hashed |
 | `[ERR]` | Error | Could not be read now; cannot be compared |
-| `[SKIP]` | Excluded or unverifiable | Excluded by a rule, recorded as an error in the baseline, or a cloud placeholder that is not downloaded |
+| `[SKIP]` | Excluded or unverifiable | Excluded by a rule, an error in the baseline that still cannot be read, a cloud placeholder that is not downloaded, or a file on a pseudo-filesystem |
+
+A path is `[DEL]` only if its absence is confirmed. If a parent directory cannot be read or is not entered, everything the baseline has below it is `[ERR]`. A file that was recorded as an error and is now absent stays `[SKIP]`; one that was skipped by design and is now absent is `[DEL]`.
+
+The modification time, size and link count of a directory are recorded but not compared, because they change whenever something is added to it. The scanned root itself has no entry.
+
+A scan uses the options recorded in the baseline: exclusions, links, mounts, placeholders and depth. Giving those options to `scan` is a usage error, except for additional exclusions (section 4.6).
 
 Rename inference is only a hint. It applies only when exactly one deleted path and exactly one new path share a hash, and never to zero-length files.
 
 ```
 $ fim scan --baseline system-baseline.fim
-Baseline:  system-baseline.fim (ID 4f1c9a2e..., created 2026-12-12T21:00:00Z)
-Signature: valid (key a1b2c3d4)
-Target:    /etc
+Baseline:   system-baseline.fim
+ID:         b83d5f10-2c6e-4a97-8f04-1e9a7c3b6d52
+Created:    2026-12-12T22:30:00Z
+Signature:  valid (key a1b2c3d4)
+Target:     /etc
+Exclusions: *.log
 
 [MOD]  ssh/sshd_config
 [NEW]  example.conf
 [DEL]  old-config.conf
 
-Unchanged 307 · Modified 1 · Metadata 0 · Created 1 · Deleted 1 · Errors 0 · Skipped 1
+Unchanged 307 · Modified 1 · Metadata 0 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
+Excluded by the baseline: 1
+No baseline digest: 0 (error 0, placeholder 0, pseudo-filesystem 0)
 Result: DIFFERENCES FOUND (exit 1)
 ```
 
-The target defaults to the root recorded in the baseline. A different target prints a warning and requires `--target`.
+Here one file matched `*.log`, an exclusion recorded in the baseline. Such paths are counted but not listed, and do not affect the exit code.
+
+"No baseline digest" counts the baseline entries whose content was never hashed. It is always shown, by `scan` and by `info`, so that an incomplete baseline is visible even when the exit code is 0.
+
+The target defaults to the root recorded in the baseline. A different target prints a warning and requires `--target`. So does a baseline made on another platform, of which only the fields that both platforms have are compared. On Windows a recorded root on a network share also requires `--target`, because a baseline is untrusted and connecting to a server can reveal the user's credentials.
 
 FIM never modifies, restores or deletes scanned files. It is an inspection tool, not a remediation tool.
 
@@ -241,7 +259,7 @@ Exclusion patterns use gitignore-style semantics:
 - Matching is case-sensitive by default; `--exclude-icase` ignores the case of ASCII letters.
 - Hidden files are included unless excluded explicitly.
 
-Exclusions are stored in the baseline and reapplied by every scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
+Exclusions are stored in the baseline and reapplied by every scan. `scan --exclude` adds patterns for one scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. If such a pattern matches any path, whether in the baseline or new, the scan exits 3, because its result is incomplete. The summary lists each of these patterns with the number of paths it hid, separately from the exclusions of the baseline. An excluded directory is not entered, so new files inside it are not counted. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
 
 ## 5. Security architecture
 
@@ -280,6 +298,7 @@ Hashing and signing are different operations: a hash identifies content; a signa
 - Windows traversal opens each entry relative to its open parent directory with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, the equivalent of `openat` with `O_NOFOLLOW`. The Win32 function `CreateFileW` accepts only paths, and `FILE_FLAG_OPEN_REPARSE_POINT` protects only the last part of a path, so a parent directory swapped for a junction mid-scan could redirect FIM. An open relative to a handle looks up no parent again.
 - On Windows, symbolic links, junctions and other name-surrogate reparse points are recorded as links. Any other reparse point, such as a deduplicated file, is a per-file error, because its content cannot be read reliably.
 - Cloud-storage files are ordinary files, but one whose content is not stored locally (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN` or `FILE_ATTRIBUTE_OFFLINE`) is not read, because that would download it. FIM reports `[SKIP]` with "cloud placeholder, not downloaded". `--include-offline` reads such files anyway.
+- On Linux, files on proc, sysfs, debugfs and cgroup (v1 and v2) are not read: the kernel generates their content, so a digest means nothing. FIM detects them with `fstatfs` on the open file and reports `[SKIP]` with "pseudo-filesystem".
 - When a link is followed, the target shown is the path of the open content handle (`/proc/self/fd`, `F_GETPATH`, `GetFinalPathNameByHandleW`), never the text of the link, so it always names the file that was hashed.
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
@@ -293,9 +312,12 @@ For every regular file FIM:
 2. Reads size, modification time and file identity from the open handle (`fstat` / `GetFileInformationByHandle`).
 3. Streams the content through the hash from that same handle.
 4. Reads the metadata again from the handle.
-5. Reports `[CHG]` instead of a digest if anything differs, or if the number of bytes read is not the size from step 2. The byte count is not checked if that size was 0, because pseudo-files such as those in `/proc` always report 0.
+5. Reports `[CHG]` instead of a digest if anything differs, or if the number of bytes read is not the size from step 2. The byte count is not checked if that size was 0, because some virtual filesystems always report 0.
+6. Before reporting `[CHG]`, opens the file again and repeats steps 1 to 5 once.
 
 On Windows, step 1 first opens the file with the share mode `FILE_SHARE_READ` only, so that no program can write to it while it is hashed. If another program already has it open for writing, this fails with `ERROR_SHARING_VIOLATION`. FIM then opens it with full sharing, hashes it, and reports `[CHG]` with "in use, may have changed", because Windows can delay updating the modification time until the writer closes the file.
+
+This affects other programs. **On Windows, while `hash`, `init` or `scan` is hashing a file, no other program can write to, rename or delete that file**: the attempt fails with a sharing violation. The file is released as soon as it has been hashed. Programs that do not retry, such as some services writing logs, can report errors, so exclude such files or run FIM when they are idle. On Linux and macOS FIM never blocks other programs.
 
 FIM never checks a file by path and then opens it by path.
 
@@ -332,10 +354,10 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 ### 6.1 Path rules
 
 - Paths are relative to the recorded root and always use `/` as the separator.
-- Entries are sorted by the raw bytes of their encoded path.
+- Entries are sorted by the bytes of their path, in strictly ascending order. For `path_b64` this is the decoded name, not the base64 text. On Windows it is the name as UTF-8, with an unpaired surrogate as the three bytes it would have.
 - A path that is valid UTF-8 (Linux, macOS) or valid UTF-16 (Windows) is stored as `"path"`.
-- Any other name (invalid UTF-8 bytes on Linux, unpaired surrogates on Windows) is stored as `"path_b64"`, the raw bytes in base64, with `"path_display"` holding a lossy version for humans.
-- FIM never normalises Unicode when storing. When comparing on macOS, or across platforms, it warns about paths that differ only in Unicode normalisation (NFC vs NFD) or only in letter case.
+- Any other name (invalid UTF-8 bytes on Linux, unpaired surrogates on Windows) is stored as `"path_b64"`, the raw bytes in base64 (UTF-16LE on Windows), with `"path_display"` holding a lossy version for humans.
+- FIM never normalises Unicode when storing. When comparing on macOS, or across platforms, it warns about paths that differ only in Unicode normalisation (NFC vs NFD) or only in letter case. These warnings arrive in Milestone 4. They only ever add an explanation: the `[DEL]` and `[NEW]` results of such a pair are never merged or hidden.
 
 ### 6.2 Header fields
 
@@ -350,19 +372,38 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 | `platform` | string | `linux`, `windows` or `macos` |
 | `root` | string | Absolute path of the scanned target |
 | `algorithm` | string | `sha256`, `sha512` or `sha3-256` |
-| `options` | object | `follow_symlinks`, `cross_mounts`, `exclude` list |
+| `options` | object | Every setting that affects results; see below |
 | `scan_complete` | boolean | `true` only when no entry has `status: error` |
-| `counts` | object | Totals per entry type and status |
+| `counts` | object | Number of `ok` entries per type, of `error` entries, and of `skipped` entries per reason. A type without entries can be left out |
+
+`options` always has these six fields. `scan` reuses all of them.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `exclude` | array of strings | Exclusion patterns |
+| `exclude_icase` | boolean | Patterns ignore the case of ASCII letters |
+| `follow_symlinks` | boolean | Links were followed |
+| `cross_mounts` | boolean | Other filesystems were entered |
+| `include_offline` | boolean | Cloud placeholders were read |
+| `max_depth` | integer or null | Depth limit, at least 1; `null` is unlimited |
+
+The root and the patterns must be valid Unicode; `init` refuses others.
 
 ### 6.3 Entry fields
 
 Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear only when the platform provides them.
 
-- `status`: `ok` or `error`. An error entry also has `error` (for example `EACCES`) and no hash.
-- `hash`: algorithm-prefixed digest, e.g. `sha256:9f2c...`.
-- `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`.
-- `link_target` for symbolic links and reparse points.
-- `xattr`, `streams` and `win_attrs` when those features are enabled.
+- `type`: `regular`, `directory`, `symlink`, `fifo`, `socket`, `char_device`, `block_device` or `other`. An error entry can also have `unknown`, if the object could not be examined.
+- `status`: `ok`, `error` or `skipped`.
+- `error`, only in error entries: `EACCES`, `ENOENT`, `EBUSY`, `ELOOP`, `EMFILE`, `ENAMETOOLONG`, `EILSEQ` or `EIO`, with the same names on every platform; or `CHANGED`, `IN_USE`, `DIRECTORY_LOOP` or `UNSUPPORTED_REPARSE`. These entries have no other fields.
+- `reason`, only in skipped entries: `cloud_placeholder` or `pseudo_filesystem`. These entries can have `size` and `mtime_ns`, for information only, and never a hash.
+- `hash`: algorithm-prefixed digest, e.g. `sha256:9f2c...`. Present exactly in `ok` entries of type `regular`.
+- `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`. A time that does not fit in 64 bits is left out.
+- `link_target` for symbolic links and reparse points, or `link_target_b64` if it is not valid Unicode. If the link was followed, the entry describes its destination, and this is the resolved path.
+- `win_attrs` on Windows: those of `readonly`, `hidden` and `system` that are set, in this order.
+- `xattr` and `streams` when those features are enabled.
+
+A reader rejects the baseline (exit 4) if it has an unknown field or value, a duplicate field or path, entries out of order, or counts that do not match the entries. Ignoring any of these could hide a change.
 
 ### 6.4 Example
 
@@ -377,9 +418,22 @@ Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear
   "platform": "linux",
   "root": "/etc",
   "algorithm": "sha256",
-  "options": { "follow_symlinks": false, "cross_mounts": false, "exclude": ["*.log"] },
+  "options": {
+    "exclude": ["*.log"],
+    "exclude_icase": false,
+    "follow_symlinks": false,
+    "cross_mounts": false,
+    "include_offline": false,
+    "max_depth": null
+  },
   "scan_complete": false,
-  "counts": { "regular": 311, "symlink": 6, "error": 1 },
+  "counts": {
+    "regular": 311,
+    "directory": 42,
+    "symlink": 6,
+    "error": 1,
+    "skipped": { "cloud_placeholder": 0, "pseudo_filesystem": 1 }
+  },
   "files": [
     {
       "path": "hosts",
@@ -394,22 +448,32 @@ Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear
       "hash": "sha256:9f2c6b1e4d..."
     },
     {
-      "path": "ssl/private/key.pem",
-      "type": "regular",
-      "status": "error",
-      "error": "EACCES"
-    },
-    {
       "path_b64": "cmVwb3J0/w==",
       "path_display": "report�",
       "type": "regular",
       "status": "ok",
       "size": 0,
       "hash": "sha256:e3b0c44298fc..."
+    },
+    {
+      "path": "ssl/private/key.pem",
+      "type": "regular",
+      "status": "error",
+      "error": "EACCES"
+    },
+    {
+      "path": "sysinfo",
+      "type": "regular",
+      "status": "skipped",
+      "reason": "pseudo_filesystem",
+      "size": 0,
+      "mtime_ns": 1797100000123456789
     }
   ]
 }
 ```
+
+The entries are abridged. `sysinfo` stands for a file from `/proc` that is bind-mounted into `/etc`.
 
 ### 6.5 Signature file
 
@@ -452,7 +516,8 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `-o, --output` | Output file |
 | `-b, --baseline` | Baseline to use |
 | `-e, --exclude` | Exclude pattern; repeatable |
-| `--max-depth <n>` | Limit recursion depth (recursion is the default) |
+| `--max-depth <n>` | Limit recursion depth (recursion is the default); 1 is only what the directory itself contains |
+| `--target <dir>` | Scan this directory instead of the recorded root |
 | `-f, --format` | `text` (default) or `json` |
 | `--report <file>` | Write an audit report |
 | `--force` | Allow overwriting an existing output file |
@@ -478,7 +543,18 @@ The `-r/--recursive` flag from v0.1 is removed because recursion is the default.
 | 4 | Baseline, manifest or checksum-file error |
 | 5 | Signature verification failure |
 
-Precedence: usage errors (2) are reported before any work starts. After that, the most serious condition wins: **5 > 4 > 3 > 1 > 0**. A scan with any `[ERR]` or `[CHG]` entry exits 3, even if differences were also found, because some paths were not checked. A scan never exits 0 unless every path was compared successfully.
+Precedence: usage errors (2) are reported before any work starts. After that, the most serious condition wins: **5 > 4 > 3 > 1 > 0**. A scan with any `[ERR]` or `[CHG]` entry exits 3, even if differences were also found, because some paths were not checked.
+
+A scan exits 0 only if every path was compared successfully, apart from those that the baseline itself leaves out by design. In detail:
+
+| Path | Result | Exit code |
+| --- | --- | --- |
+| Has a baseline digest, but is an error, a placeholder, on a pseudo-filesystem or changing now | `[ERR]`, `[SKIP]` or `[CHG]` | 3 |
+| Was an error in the baseline and still cannot be read | `[SKIP]` | 3 |
+| Was skipped in the baseline and still is | `[SKIP]` | No effect |
+| Was an error or skipped in the baseline and can be read now | `[NEW]`, "no baseline digest" | 1 |
+| Matches an exclusion of the baseline | Counted only | No effect |
+| Matches an exclusion given only to this scan | `[SKIP]` | 3 |
 
 With `--format json`, the full per-file result is written to standard output and the summary includes every condition that occurred, so scripts can see differences and errors together.
 
@@ -491,6 +567,7 @@ FIM is C17 built with CMake, using OpenSSL 3 for all cryptography and one vendor
 | Language | C17 | Avoid VLAs and `<threads.h>`, which MSVC does not fully support |
 | Cryptography | OpenSSL 3.x (EVP) | SHA-2, SHA-3 and Ed25519 from one library |
 | JSON | yyjson (vendored) | Fast, MIT-licensed, fuzzed upstream; cJSON is the fallback |
+| Unicode (Milestone 4) | Small vendored library such as utf8proc | Normalisation and case folding for warnings only |
 | BLAKE3 (later) | Official BLAKE3 C implementation | Vendored when added |
 | Build | CMake + CMakePresets | One build system; no separate Makefile |
 | Tests | CTest | Unit and integration suites |
@@ -568,7 +645,7 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a safe recursive hashing tool.
 3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; `--max-depth`; retry a file once before reporting `[CHG]`; fuzz targets for the baseline parser running in CI.
    - Deliverable: a working integrity checker.
-4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256.
+4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256; warnings about paths that differ only in Unicode normalisation or letter case (section 6.1), using a small vendored library such as utf8proc (MIT) instead of hand-generated tables.
    - Deliverable: a complete command-line utility.
 5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Linux file capabilities; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
    - Deliverable: a security-hardened application.
@@ -592,7 +669,10 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
 | Empty file | Valid digest (`sha256:e3b0c442...`) |
 | File larger than 4 GiB | Correct streaming digest |
-| File unreadable at baseline time | Error entry; later scan shows `[SKIP]`, not `[DEL]` |
+| File unreadable at baseline time, and still or absent now | Error entry; later scan shows `[SKIP]`, not `[DEL]`, exit 3 |
+| File unreadable or a placeholder at baseline time, readable now | `[NEW]`, "no baseline digest", exit 1 |
+| Placeholder at baseline time and now | `[SKIP]`, exit 0 |
+| Path matches a scan-time `--exclude` | `[SKIP]`, exit 3 |
 | File unreadable at scan time | `[ERR]`, exit 3 |
 | File written to during hashing | `[CHG]`, exit 3 |
 | Baseline edited after signing | Signature failure, exit 5 |
@@ -685,6 +765,7 @@ fim/
 - On Windows, POSIX mode bits do not exist; ownership is recorded as a SID.
 - Rename detection is inferred from hashes and can miss renames of duplicated content.
 - Modification times have platform-dependent precision.
+- On Windows, other programs cannot write to, rename or delete a file while FIM is hashing it (section 5.3).
 
 ### 15.2 Future possibilities
 
