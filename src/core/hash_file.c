@@ -2,10 +2,15 @@
 
 #include <stdlib.h>
 
+#include "core/interrupt.h"
+
 static fim_status hash_stream(fim_node *node, fim_digest *digest, unsigned char *buffer,
                               uint64_t *total) {
     *total = 0;
     for (;;) {
+        if (fim_interrupted()) {
+            return FIM_ERR_INTERRUPTED;
+        }
         size_t count;
         fim_status status = fim_fs_read(node, buffer, FIM_READ_CHUNK_SIZE, &count);
         if (status != FIM_OK || count == 0) {

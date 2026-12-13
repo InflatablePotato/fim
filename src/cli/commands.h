@@ -8,5 +8,8 @@ int fim_run(int argc, char **argv);
 
 /* The commands that work on files. Each prints its own errors and returns the exit code. */
 int fim_run_hash(const fim_args *args);
+int fim_run_init(const fim_args *args);
+int fim_run_scan(const fim_args *args);
+int fim_run_info(const fim_args *args);
 
 #endif

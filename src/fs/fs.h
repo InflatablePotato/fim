@@ -59,6 +59,7 @@ typedef struct {
 typedef struct {
     bool follow_symlinks;
     bool include_offline; /* read files whose content the system must fetch first (Windows) */
+    bool read_owner;      /* also set node->owner_sid (Windows) */
 } fim_open_options;
 
 /* An object that has been classified and, if it is a regular file or directory, opened. */
@@ -68,6 +69,7 @@ typedef struct {
     bool followed_link;    /* the name is a link, and this is its destination */
     fim_metadata metadata; /* read from the handle if is_open */
     char *link_target;     /* text of a link that was not followed; NULL if it has none */
+    char *owner_sid;       /* Windows, if requested; NULL if it is unknown */
     bool writers_allowed;  /* Windows: another program had the file open for writing */
     bool was_offline;      /* reading the file makes the system fetch its content */
 } fim_node;
@@ -125,6 +127,34 @@ typedef struct {
  */
 fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list);
 void fim_fs_list_free(fim_dir_list *list);
+
+/*
+ * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
+ * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
+ * exists and replace is not set. On success the caller calls fim_output_close.
+ */
+typedef struct fim_output fim_output;
+
+fim_status fim_output_open(const char *path, bool replace, fim_output **output);
+
+/* The open directory that will contain the file. */
+const fim_node *fim_output_directory(const fim_output *output);
+
+/*
+ * Writes data to a temporary file, flushes it to the disk and gives it its name. If that fails, a
+ * file that already had the name is unchanged and nothing is left behind. Returns FIM_ERR_EXISTS if
+ * such a file has appeared since fim_output_open and replace was not set. Only the owner can read
+ * the file on POSIX; on Windows it inherits the permissions of the directory.
+ */
+fim_status fim_output_commit(fim_output *output, const void *data, size_t size);
+
+/* Accepts NULL. */
+void fim_output_close(fim_output *output);
+
+fim_platform fim_fs_platform(void);
+
+/* The name of this computer. The caller frees *name. */
+fim_status fim_fs_host_name(char **name);
 
 /*
  * Prepares the process and replaces main's arguments with a form usable as paths by this

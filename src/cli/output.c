@@ -79,3 +79,23 @@ void fim_print_error(const char *name, fim_status status) {
 fim_status fim_flush_stdout(void) {
     return fflush(stdout) == 0 && !ferror(stdout) ? FIM_OK : FIM_ERR_IO;
 }
+
+void fim_print_message(const char *name, const char *message) {
+    char *escaped = NULL;
+    if (name != NULL && fim_escape_name(name, &escaped) == FIM_OK) {
+        (void)fprintf(stderr, "fim: %s: %s\n", escaped, message);
+    } else {
+        (void)fprintf(stderr, "fim: %s\n", message);
+    }
+    free(escaped);
+}
+
+fim_status fim_print_text(const char *text) {
+    char *escaped;
+    fim_status status = fim_escape_name(text, &escaped);
+    if (status == FIM_OK) {
+        (void)fputs(escaped, stdout);
+        free(escaped);
+    }
+    return status;
+}

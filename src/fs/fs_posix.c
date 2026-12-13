@@ -1,3 +1,6 @@
+#ifdef __linux__
+#define _GNU_SOURCE /* renameat2 */
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #ifdef __APPLE__
@@ -24,6 +27,8 @@
 #include <linux/magic.h>
 #include <sys/vfs.h>
 #endif
+
+#include "crypto/random.h"
 
 static fim_status status_from_errno(int error) {
     switch (error) {
@@ -405,6 +410,211 @@ void fim_fs_list_free(fim_dir_list *list) {
     }
     free(list->entries);
     *list = (fim_dir_list){0};
+}
+
+struct fim_output {
+    fim_node directory;
+    char *name;
+    bool replace;
+};
+
+/* Splits a path into the directory to open, which the caller frees, and the name of the file. */
+static fim_status split_path(const char *path, char **directory, const char **name) {
+    const char *slash = strrchr(path, '/');
+    *name = slash == NULL ? path : slash + 1;
+    if (**name == '\0' || strcmp(*name, ".") == 0 || strcmp(*name, "..") == 0) {
+        return path[0] == '\0' ? FIM_ERR_NOT_FOUND : FIM_ERR_IS_DIRECTORY;
+    }
+    /* Keeps the slash, so that "/file" gives "/". */
+    *directory = slash == NULL ? strdup(".") : strndup(path, (size_t)(*name - path));
+    return *directory == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+}
+
+static fim_status create_temporary(int dir, char name[32], int *fd) {
+    uint64_t number;
+    fim_status status = fim_random_bytes(&number, sizeof number);
+    if (status != FIM_OK) {
+        return status;
+    }
+    (void)snprintf(name, 32, ".fim-%016llx.tmp", (unsigned long long)number);
+    do {
+        *fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    } while (*fd < 0 && errno == EINTR);
+    return *fd < 0 ? status_from_errno(errno) : FIM_OK;
+}
+
+static fim_status check_output(const fim_output *output) {
+    int dir = (int)output->directory.handle;
+    if (output->directory.metadata.type != FIM_TYPE_DIRECTORY) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    struct stat info;
+    if (fstatat(dir, output->name, &info, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISDIR(info.st_mode)) {
+            return FIM_ERR_IS_DIRECTORY;
+        }
+        if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
+            return FIM_ERR_SPECIAL_FILE; /* replacing /dev/null would break the system */
+        }
+        if (!output->replace) {
+            return FIM_ERR_EXISTS;
+        }
+    } else if (errno != ENOENT) {
+        return status_from_errno(errno);
+    }
+    /* Better to find out now than after hashing for hours. */
+    char name[32];
+    int fd;
+    fim_status status = create_temporary(dir, name, &fd);
+    if (status == FIM_OK) {
+        (void)close(fd);
+        status = unlinkat(dir, name, 0) == 0 ? FIM_OK : status_from_errno(errno);
+    }
+    return status;
+}
+
+fim_status fim_output_open(const char *path, bool replace, fim_output **output) {
+    *output = NULL;
+    char *directory = NULL;
+    const char *name;
+    fim_status status = split_path(path, &directory, &name);
+    if (status != FIM_OK) {
+        return status;
+    }
+    fim_output *result = calloc(1, sizeof *result);
+    if (result == NULL) {
+        free(directory);
+        return FIM_ERR_NO_MEMORY;
+    }
+    result->replace = replace;
+    result->name = strdup(name);
+    status = result->name == NULL
+                 ? FIM_ERR_NO_MEMORY
+                 : fim_fs_open_at(NULL, directory, &(fim_open_options){.follow_symlinks = true},
+                                  &result->directory);
+    free(directory);
+    if (status == FIM_OK) {
+        status = check_output(result);
+    }
+    if (status != FIM_OK) {
+        fim_output_close(result);
+        return status;
+    }
+    *output = result;
+    return FIM_OK;
+}
+
+const fim_node *fim_output_directory(const fim_output *output) {
+    return &output->directory;
+}
+
+static fim_status write_all(int fd, const unsigned char *data, size_t size) {
+    while (size > 0) {
+        /* macOS rejects requests of 2 GiB or more. */
+        size_t request = size < (size_t)1 << 30 ? size : (size_t)1 << 30;
+        ssize_t written = write(fd, data, request);
+        if (written < 0 && errno != EINTR) {
+            return status_from_errno(errno);
+        }
+        if (written > 0) {
+            data += written;
+            size -= (size_t)written;
+        }
+    }
+    return FIM_OK;
+}
+
+static fim_status flush_to_disk(int fd) {
+#ifdef __APPLE__
+    /* On macOS, fsync leaves the data in the cache of the drive. Not every filesystem has this. */
+    if (fcntl(fd, F_FULLFSYNC) == 0) {
+        return FIM_OK;
+    }
+#endif
+    int result;
+    do {
+        result = fsync(fd);
+    } while (result != 0 && errno == EINTR);
+    return result == 0 ? FIM_OK : status_from_errno(errno);
+}
+
+/* Renames without ever replacing an existing file, even one that appears at this moment. */
+static int rename_new(int dir, const char *from, const char *to) {
+#if defined(__APPLE__)
+    if (renameatx_np(dir, from, dir, to, RENAME_EXCL) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return -1;
+    }
+#elif defined(RENAME_NOREPLACE)
+    if (renameat2(dir, from, dir, to, RENAME_NOREPLACE) == 0) {
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return -1;
+    }
+#endif
+    /* Some filesystems lack that, but have links, which do not replace anything either. */
+    return linkat(dir, from, dir, to, 0) == 0 ? unlinkat(dir, from, 0) : -1;
+}
+
+fim_status fim_output_commit(fim_output *output, const void *data, size_t size) {
+    int dir = (int)output->directory.handle;
+    char name[32];
+    int fd;
+    fim_status status = create_temporary(dir, name, &fd);
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = write_all(fd, data, size);
+    if (status == FIM_OK) {
+        status = flush_to_disk(fd);
+    }
+    if (close(fd) != 0 && errno != EINTR && status == FIM_OK) {
+        status = status_from_errno(errno);
+    }
+    if (status == FIM_OK) {
+        int result = output->replace ? renameat(dir, name, dir, output->name)
+                                     : rename_new(dir, name, output->name);
+        if (result != 0) {
+            status = errno == EEXIST ? FIM_ERR_EXISTS : status_from_errno(errno);
+        }
+    }
+    if (status != FIM_OK) {
+        (void)unlinkat(dir, name, 0); /* the first error is the useful one */
+        return status;
+    }
+    /* Makes the new name durable. The file is complete either way, and not every filesystem can. */
+    (void)fsync(dir);
+    return FIM_OK;
+}
+
+void fim_output_close(fim_output *output) {
+    if (output == NULL) {
+        return;
+    }
+    (void)fim_fs_close(&output->directory); /* only a directory, so nothing can be lost */
+    free(output->name);
+    free(output);
+}
+
+fim_platform fim_fs_platform(void) {
+#ifdef __APPLE__
+    return FIM_PLATFORM_MACOS;
+#else
+    return FIM_PLATFORM_LINUX;
+#endif
+}
+
+fim_status fim_fs_host_name(char **name) {
+    char buffer[256] = "";
+    if (gethostname(buffer, sizeof buffer - 1) != 0) {
+        *name = NULL;
+        return status_from_errno(errno);
+    }
+    *name = strdup(buffer); /* the buffer always keeps its last terminator */
+    return *name == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
 }
 
 /*

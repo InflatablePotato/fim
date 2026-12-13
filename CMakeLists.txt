@@ -52,15 +52,22 @@ endif()
 # Everything except main.c, so the unit tests can link against it.
 add_library(fim_core STATIC
   src/baseline/baseline.c
+  src/baseline/compare.c
   src/baseline/read.c
+  src/baseline/record.c
   src/baseline/write.c
   src/cli/args.c
+  src/cli/baseline_file.c
   src/cli/cmd_hash.c
+  src/cli/cmd_info.c
+  src/cli/cmd_init.c
+  src/cli/cmd_scan.c
   src/cli/commands.c
   src/cli/output.c
   src/core/clock.c
   src/core/exclude.c
   src/core/hash_file.c
+  src/core/interrupt.c
   src/core/path.c
   src/core/status.c
   src/core/walk.c

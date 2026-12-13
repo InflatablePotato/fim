@@ -13,13 +13,15 @@ const char *fim_status_message(fim_status status) {
     case FIM_ERR_IN_USE:
         return "in use by another process";
     case FIM_ERR_IS_SYMLINK:
-        return "is a symbolic link (use --follow-symlinks to hash its target)";
+        return "is a symbolic link (use --follow-symlinks to follow it)";
     case FIM_ERR_SYMLINK_LOOP:
         return "too many levels of symbolic links";
     case FIM_ERR_DIRECTORY_LOOP:
         return "link leads back to a directory that contains it";
     case FIM_ERR_IS_DIRECTORY:
         return "is a directory";
+    case FIM_ERR_NOT_DIRECTORY:
+        return "is not a directory";
     case FIM_ERR_SPECIAL_FILE:
         return "is not a regular file";
     case FIM_ERR_UNSUPPORTED_REPARSE:

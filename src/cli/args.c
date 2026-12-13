@@ -12,11 +12,15 @@ typedef enum {
     OPTION_FOLLOW_SYMLINKS,
     OPTION_CROSS_MOUNTS,
     OPTION_INCLUDE_OFFLINE,
-    OPTION_MAX_DEPTH
+    OPTION_MAX_DEPTH,
+    OPTION_OUTPUT,
+    OPTION_FORCE,
+    OPTION_BASELINE,
+    OPTION_TARGET
 } option_id;
 
 /* The commands that accept an option. */
-enum { FOR_HASH = 1 };
+enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8 };
 
 typedef struct {
     option_id id;
@@ -27,13 +31,17 @@ typedef struct {
 } option;
 
 static const option options[] = {
-    {OPTION_ALGORITHM, "-a", "--algorithm", true, FOR_HASH},
-    {OPTION_EXCLUDE, "-e", "--exclude", true, FOR_HASH},
-    {OPTION_EXCLUDE_ICASE, NULL, "--exclude-icase", false, FOR_HASH},
-    {OPTION_FOLLOW_SYMLINKS, NULL, "--follow-symlinks", false, FOR_HASH},
-    {OPTION_CROSS_MOUNTS, NULL, "--cross-mounts", false, FOR_HASH},
-    {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH},
-    {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH},
+    {OPTION_ALGORITHM, "-a", "--algorithm", true, FOR_HASH | FOR_INIT | FOR_SCAN},
+    {OPTION_EXCLUDE, "-e", "--exclude", true, FOR_HASH | FOR_INIT | FOR_SCAN},
+    {OPTION_EXCLUDE_ICASE, NULL, "--exclude-icase", false, FOR_HASH | FOR_INIT | FOR_SCAN},
+    {OPTION_FOLLOW_SYMLINKS, NULL, "--follow-symlinks", false, FOR_HASH | FOR_INIT},
+    {OPTION_CROSS_MOUNTS, NULL, "--cross-mounts", false, FOR_HASH | FOR_INIT},
+    {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT},
+    {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH | FOR_INIT},
+    {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT},
+    {OPTION_FORCE, NULL, "--force", false, FOR_INIT},
+    {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
+    {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
 };
 
 static const struct {
@@ -41,10 +49,10 @@ static const struct {
     fim_command command;
     unsigned flag; /* 0 if the command takes no arguments at all */
 } commands[] = {
-    {"--help", FIM_COMMAND_HELP, 0},
-    {"--version", FIM_COMMAND_VERSION, 0},
-    {"algorithms", FIM_COMMAND_ALGORITHMS, 0},
-    {"hash", FIM_COMMAND_HASH, FOR_HASH},
+    {"--help", FIM_COMMAND_HELP, 0},           {"--version", FIM_COMMAND_VERSION, 0},
+    {"algorithms", FIM_COMMAND_ALGORITHMS, 0}, {"hash", FIM_COMMAND_HASH, FOR_HASH},
+    {"init", FIM_COMMAND_INIT, FOR_INIT},      {"scan", FIM_COMMAND_SCAN, FOR_SCAN},
+    {"info", FIM_COMMAND_INFO, FOR_INFO},
 };
 
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
@@ -120,6 +128,7 @@ static fim_status apply_option(option_id id, const char *value, fim_args *args,
         if (fim_algorithm_from_name(value, &args->algorithm) != FIM_OK) {
             return usage_error(error, "unknown algorithm", value);
         }
+        args->algorithm_given = true;
         break;
     case OPTION_EXCLUDE: {
         fim_status status = fim_exclude_check(value);
@@ -147,6 +156,18 @@ static fim_status apply_option(option_id id, const char *value, fim_args *args,
             return usage_error(error, "invalid depth (must be a number from 1)", value);
         }
         break;
+    case OPTION_OUTPUT:
+        args->output = value;
+        break;
+    case OPTION_FORCE:
+        args->force = true;
+        break;
+    case OPTION_BASELINE:
+        args->baseline = value;
+        break;
+    case OPTION_TARGET:
+        args->target = value;
+        break;
     }
     return FIM_OK;
 }
@@ -171,7 +192,12 @@ static fim_status parse_arguments(int argc, char **argv, unsigned command, fim_a
         const char *value;
         fim_status status = find_option(argc, argv, &i, &found, &value, error);
         if (status == FIM_OK && (found->commands & command) == 0) {
-            status = usage_error(error, "option not accepted by this command", arg);
+            /* A scan must use the settings that the baseline was made with. */
+            bool from_baseline = command == FOR_SCAN && (found->commands & FOR_HASH) != 0;
+            status = usage_error(error,
+                                 from_baseline ? "option is taken from the baseline"
+                                               : "option not accepted by this command",
+                                 arg);
         }
         if (status == FIM_OK) {
             status = apply_option(found->id, value, args, error);
@@ -184,9 +210,38 @@ static fim_status parse_arguments(int argc, char **argv, unsigned command, fim_a
 }
 
 /* Checks what a command needs, once everything has been parsed. */
-static fim_status check_arguments(const fim_args *args, fim_args_error *error) {
-    if (args->file_count == 0) {
-        return usage_error(error, "no files given", NULL);
+static fim_status check_arguments(fim_args *args, fim_args_error *error) {
+    size_t limit = 1;
+    const char *missing = NULL;
+    switch (args->command) {
+    case FIM_COMMAND_INIT:
+        missing = "no directory given";
+        break;
+    case FIM_COMMAND_INFO:
+        missing = "no baseline given";
+        break;
+    case FIM_COMMAND_SCAN:
+        limit = 0;
+        break;
+    default:
+        missing = "no files given";
+        limit = SIZE_MAX;
+        break;
+    }
+    if (missing != NULL && args->file_count == 0) {
+        return usage_error(error, missing, NULL);
+    }
+    if (args->file_count > limit) {
+        return usage_error(error, "unexpected argument", args->files[limit]);
+    }
+    if (args->command == FIM_COMMAND_INIT && args->output == NULL) {
+        return usage_error(error, "no output file given (use --output)", NULL);
+    }
+    if (args->command == FIM_COMMAND_SCAN && args->baseline == NULL) {
+        return usage_error(error, "no baseline given (use --baseline)", NULL);
+    }
+    if (args->command == FIM_COMMAND_INFO) {
+        args->baseline = args->files[0];
     }
     return FIM_OK;
 }

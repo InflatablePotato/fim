@@ -12,12 +12,20 @@ typedef enum {
     FIM_COMMAND_HELP,
     FIM_COMMAND_VERSION,
     FIM_COMMAND_ALGORITHMS,
-    FIM_COMMAND_HASH
+    FIM_COMMAND_HASH,
+    FIM_COMMAND_INIT,
+    FIM_COMMAND_SCAN,
+    FIM_COMMAND_INFO
 } fim_command;
 
 typedef struct {
     fim_command command;
     fim_algorithm algorithm;
+    bool algorithm_given;
+    bool force;
+    const char *output;   /* NULL if not given, like the next two; these point into argv */
+    const char *baseline; /* also set for info, whose only argument it is */
+    const char *target;
     bool follow_symlinks;
     bool cross_mounts;
     bool include_offline;

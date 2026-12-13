@@ -131,7 +131,7 @@ static void report_error(hash_run *run, const char *name, fim_status status) {
     run->exit_code = fim_status_exit_code(status);
 }
 
-/* Reports one object. Fails only if standard output does, which ends the command. */
+/* Reports one object. Fails only if standard output does or on Ctrl-C, which end the command. */
 static fim_status hash_entry(void *context, const fim_walk_entry *entry) {
     hash_run *run = context;
     char *joined = NULL;
@@ -143,6 +143,10 @@ static fim_status hash_entry(void *context, const fim_walk_entry *entry) {
     }
     if (status == FIM_OK) {
         status = print_object(run, name, entry);
+    }
+    if (status == FIM_ERR_INTERRUPTED) {
+        free(joined);
+        return status;
     }
     if (fim_status_is_skip(status) && entry->path[0] != '\0') {
         fim_print_error(name, status); /* skipped by design, like a link; but see check_operand */
@@ -208,7 +212,10 @@ int fim_run_hash(const fim_args *args) {
     for (size_t i = 0; status == FIM_OK && i < args->file_count; i++) {
         run.operand = args->files[i];
         status = hash_operand(&run);
-        if (status != FIM_OK) {
+        if (status == FIM_ERR_INTERRUPTED) {
+            fim_print_message(NULL, fim_status_message(status));
+            run.exit_code = fim_status_exit_code(status);
+        } else if (status != FIM_OK) {
             report_error(&run, status == FIM_ERR_NO_MEMORY ? run.operand : "standard output",
                          status);
         }

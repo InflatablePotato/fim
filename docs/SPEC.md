@@ -150,9 +150,12 @@ Creating baseline...
 Target:      /etc
 Algorithm:   SHA-256
 Exclusions:  none
+Options:     none
+fim: ssl/private/key.pem: permission denied
 Files found: 312
 Hashed:      311
-Errors:      1  (ssl/private/key.pem: permission denied)
+Errors:      1
+Skipped:     0 (placeholder 0, pseudo-filesystem 0)
 Result:      PARTIAL baseline written to system-baseline.fim
 Baseline ID: 4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c
 ```
@@ -196,16 +199,17 @@ Rename inference is only a hint. It applies only when exactly one deleted path a
 
 ```
 $ fim scan --baseline system-baseline.fim
-Baseline:   system-baseline.fim
-ID:         b83d5f10-2c6e-4a97-8f04-1e9a7c3b6d52
-Created:    2026-12-12T22:30:00Z
-Signature:  valid (key a1b2c3d4)
-Target:     /etc
-Exclusions: *.log
+Baseline:    system-baseline.fim
+ID:          b83d5f10-2c6e-4a97-8f04-1e9a7c3b6d52
+Created:     2026-12-12T22:30:00Z
+Signature:   valid (key a1b2c3d4)
+Target:      /etc
+Exclusions:  *.log
+Options:     none
 
-[MOD]  ssh/sshd_config
 [NEW]  example.conf
 [DEL]  old-config.conf
+[MOD]  ssh/sshd_config
 
 Unchanged 307 · Modified 1 · Metadata 0 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
 Excluded by the baseline: 1

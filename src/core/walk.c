@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/interrupt.h"
+
 typedef struct directory directory;
 
 /*
@@ -215,10 +217,14 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
     }
     fim_walk_entry entry = {.path = w->path, .parent = &dir->node, .name = current->name};
     if (fim_exclude_matches(w->options->exclude, w->path, current->is_directory)) {
+        entry.excluded = FIM_EXCLUDED;
+    } else if (fim_exclude_matches(w->options->extra_exclude, w->path, current->is_directory)) {
+        entry.excluded = FIM_EXCLUDED_EXTRA;
+    }
+    if (entry.excluded != FIM_NOT_EXCLUDED) {
         if (!w->options->report_excluded) {
             return FIM_OK;
         }
-        entry.excluded = true;
         entry.type = current->is_directory ? FIM_TYPE_DIRECTORY : FIM_TYPE_UNKNOWN;
         return w->visitor(w->context, &entry);
     }
@@ -256,6 +262,10 @@ static fim_status walk_from(walker *w, directory *root) {
             directory *finished = dir;
             dir = dir->parent;
             directory_free(finished);
+            continue;
+        }
+        if (fim_interrupted()) {
+            status = FIM_ERR_INTERRUPTED;
             continue;
         }
         step *current = &dir->steps[dir->next_step++];

@@ -13,7 +13,8 @@ typedef struct {
     bool cross_mounts;
     uint32_t max_depth;         /* objects directly in the root have depth 1; 0 means no limit */
     const fim_exclude *exclude; /* may be NULL */
-    bool report_excluded;       /* also visit excluded objects, without opening them */
+    const fim_exclude *extra_exclude; /* a second set, tested after the first; may be NULL */
+    bool report_excluded;             /* also visit excluded objects, without opening them */
 } fim_walk_options;
 
 typedef enum {
@@ -21,6 +22,9 @@ typedef enum {
     FIM_NOT_ENTERED_MOUNT, /* a directory on another filesystem than the root */
     FIM_NOT_ENTERED_DEPTH  /* a directory at the maximum depth */
 } fim_walk_limit;
+
+/* Which set of patterns an object matches. */
+typedef enum { FIM_NOT_EXCLUDED = 0, FIM_EXCLUDED, FIM_EXCLUDED_EXTRA } fim_walk_exclusion;
 
 typedef struct {
     const char *path;       /* relative to the root, with "/" separators; "" for the root itself */
@@ -31,8 +35,8 @@ typedef struct {
     fim_file_type type;     /* also set on errors, if known */
     const fim_metadata *metadata; /* also set on errors, if known; otherwise NULL */
     fim_walk_limit limit;
-    bool excluded; /* only its type is known */
-    bool retried;  /* it has already been opened twice, because it changed the first time */
+    fim_walk_exclusion excluded; /* if it is, nothing is known except whether it is a directory */
+    bool retried; /* it has already been opened twice, because it changed the first time */
 } fim_walk_entry;
 
 /* The entry is valid only during the call. Anything but FIM_OK stops the walk. */
@@ -44,7 +48,8 @@ typedef fim_status (*fim_walk_visitor)(void *context, const fim_walk_entry *entr
  * object that cannot be read is visited with its error, and the walk continues. The root is visited
  * only if it cannot be listed.
  *
- * Returns the visitor's status if that stopped the walk, or FIM_ERR_NO_MEMORY. root stays open.
+ * Returns the visitor's status if that stopped the walk, FIM_ERR_NO_MEMORY or
+ * FIM_ERR_INTERRUPTED. root stays open.
  */
 fim_status fim_walk(const fim_node *root, const fim_walk_options *options, fim_walk_visitor visitor,
                     void *context);

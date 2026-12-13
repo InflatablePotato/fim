@@ -11,12 +11,16 @@
 
 static const char usage_text[] =
     "Usage:\n"
-    "  fim hash [options] [--] <path>...   Print digests of files and directory contents\n"
-    "  fim algorithms                      List supported algorithms\n"
-    "  fim --version                       Print the version\n"
-    "  fim --help                          Print this help\n"
+    "  fim hash [options] [--] <path>...             Print digests of files and directory "
+    "contents\n"
+    "  fim init [options] -o <file> [--] <dir>       Record a directory in a baseline\n"
+    "  fim scan [options] -b <baseline>              Compare the directory with its baseline\n"
+    "  fim info <baseline>                           Show what a baseline contains\n"
+    "  fim algorithms                                List supported algorithms\n"
+    "  fim --version                                 Print the version\n"
+    "  fim --help                                    Print this help\n"
     "\n"
-    "Options for hash:\n"
+    "Options for hash and init:\n"
     "  -a, --algorithm <name>   Hash algorithm (default: sha256)\n"
     "  -e, --exclude <pattern>  Skip matching paths inside directories; repeatable\n"
     "      --exclude-icase      Ignore case in exclusion patterns (ASCII letters only)\n"
@@ -25,9 +29,24 @@ static const char usage_text[] =
     "      --max-depth <n>      Enter directories only to this depth; 1 is the directory itself\n"
     "      --include-offline    Read cloud placeholders, which downloads them (Windows)\n"
     "\n"
-    "Exclusion patterns work as in .gitignore, except that \"!\" is not supported.\n"
+    "Options for init:\n"
+    "  -o, --output <file>      Where to write the baseline (required)\n"
+    "      --force              Replace an existing file\n"
     "\n"
-    "Exit codes: 0 success, 2 invalid usage, 3 file or I/O error\n";
+    "Options for scan:\n"
+    "  -b, --baseline <file>    The baseline to compare with (required)\n"
+    "      --target <dir>       Scan this directory instead of the one in the baseline\n"
+    "  -e, --exclude <pattern>  Also skip these paths; if any match, the scan is incomplete\n"
+    "      --exclude-icase      Ignore case in those patterns\n"
+    "  -a, --algorithm <name>   Fail unless the baseline uses this algorithm\n"
+    "The other settings of a scan are those that the baseline was made with.\n"
+    "\n"
+    "Exclusion patterns work as in .gitignore, except that \"!\" is not supported.\n"
+    "On Windows, other programs cannot write to, rename or delete a file while it is being "
+    "hashed.\n"
+    "\n"
+    "Exit codes: 0 success or no differences, 1 differences found, 2 invalid usage,\n"
+    "            3 file or I/O error, or not everything was checked, 4 invalid baseline\n";
 
 static int usage_failure(const fim_args_error *error) {
     char *escaped = NULL;
@@ -77,6 +96,15 @@ int fim_run(int argc, char **argv) {
         break;
     case FIM_COMMAND_HASH:
         exit_code = fim_run_hash(&args);
+        break;
+    case FIM_COMMAND_INIT:
+        exit_code = fim_run_init(&args);
+        break;
+    case FIM_COMMAND_SCAN:
+        exit_code = fim_run_scan(&args);
+        break;
+    case FIM_COMMAND_INFO:
+        exit_code = fim_run_info(&args);
         break;
     }
     if (status != FIM_OK) {

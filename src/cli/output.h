@@ -14,6 +14,12 @@ fim_status fim_escape_name(const char *name, char **escaped);
  * standard error itself have nowhere to be reported, so they are ignored. */
 void fim_print_error(const char *name, fim_status status);
 
+/* Prints "fim: <name>: <message>" on standard error, or without a name if it is NULL. */
+void fim_print_message(const char *name, const char *message);
+
+/* Prints an untrusted text on standard output, escaped. Output errors are left to the flush. */
+fim_status fim_print_text(const char *text);
+
 /* Flushes standard output, which surfaces write errors and keeps results and errors in order. */
 fim_status fim_flush_stdout(void);
 
