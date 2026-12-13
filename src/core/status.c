@@ -16,14 +16,28 @@ const char *fim_status_message(fim_status status) {
         return "is a symbolic link (use --follow-symlinks to hash its target)";
     case FIM_ERR_SYMLINK_LOOP:
         return "too many levels of symbolic links";
+    case FIM_ERR_DIRECTORY_LOOP:
+        return "link leads back to a directory that contains it";
     case FIM_ERR_IS_DIRECTORY:
         return "is a directory";
     case FIM_ERR_SPECIAL_FILE:
         return "is not a regular file";
+    case FIM_ERR_UNSUPPORTED_REPARSE:
+        return "unsupported type of reparse point";
+    case FIM_ERR_CHANGED:
+        return "changed while being hashed";
+    case FIM_ERR_MAY_HAVE_CHANGED:
+        return "in use, may have changed";
+    case FIM_ERR_OFFLINE:
+        return "cloud placeholder, not downloaded";
+    case FIM_ERR_TOO_MANY_OPEN:
+        return "too many open files";
     case FIM_ERR_NAME_TOO_LONG:
         return "name too long";
     case FIM_ERR_NAME_ENCODING:
         return "name is not valid Unicode";
+    case FIM_ERR_INVALID_PATH:
+        return "not a valid relative path";
     case FIM_ERR_IO:
         return "I/O error";
     case FIM_ERR_NO_MEMORY:

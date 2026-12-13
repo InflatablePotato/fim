@@ -179,9 +179,9 @@ Requirements:
 | `[NEW]` | Created | Path not in the baseline |
 | `[DEL]` | Deleted | Path in the baseline, confirmed absent |
 | `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
-| `[CHG]` | Changed during scan | File changed while it was being hashed |
+| `[CHG]` | Changed during scan | File changed, or on Windows could have changed, while it was being hashed |
 | `[ERR]` | Error | Could not be read now; cannot be compared |
-| `[SKIP]` | Excluded or unverifiable | Excluded by a rule, or recorded as an error in the baseline |
+| `[SKIP]` | Excluded or unverifiable | Excluded by a rule, recorded as an error in the baseline, or a cloud placeholder that is not downloaded |
 
 Rename inference is only a hint. It applies only when exactly one deleted path and exactly one new path share a hash, and never to zero-length files.
 
@@ -234,7 +234,11 @@ Exclusion patterns use gitignore-style semantics:
 - `*` matches within one path segment; `**` matches across segments.
 - A pattern without `/` matches at any depth; a leading `/` anchors it to the root.
 - A trailing `/` matches directories only.
-- Matching is case-sensitive by default; `--exclude-icase` switches to case-insensitive.
+- `?` matches one character, `[a-z]` one from a set and `[!a-z]` one outside it, within a segment.
+- `\` makes the next character literal.
+- A `/` inside a pattern also anchors it to the root, as in gitignore.
+- Re-inclusion with `!` is not supported. It and malformed patterns are usage errors, never silently ignored.
+- Matching is case-sensitive by default; `--exclude-icase` ignores the case of ASCII letters.
 - Hidden files are included unless excluded explicitly.
 
 Exclusions are stored in the baseline and reapplied by every scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
@@ -273,7 +277,10 @@ Hashing and signing are different operations: a hash identifies content; a signa
 
 - Symbolic links are recorded as links (with their target string) and never followed by default. `--follow-symlinks` changes this and is recorded in the baseline.
 - POSIX traversal uses `openat`, `fstatat` and `O_NOFOLLOW` relative to an open directory handle, so a path swapped mid-scan cannot redirect FIM.
-- Windows traversal opens with `FILE_FLAG_OPEN_REPARSE_POINT` and records junctions and other reparse points as links.
+- Windows traversal opens each entry relative to its open parent directory with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, the equivalent of `openat` with `O_NOFOLLOW`. The Win32 function `CreateFileW` accepts only paths, and `FILE_FLAG_OPEN_REPARSE_POINT` protects only the last part of a path, so a parent directory swapped for a junction mid-scan could redirect FIM. An open relative to a handle looks up no parent again.
+- On Windows, symbolic links, junctions and other name-surrogate reparse points are recorded as links. Any other reparse point, such as a deduplicated file, is a per-file error, because its content cannot be read reliably.
+- Cloud-storage files are ordinary files, but one whose content is not stored locally (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN` or `FILE_ATTRIBUTE_OFFLINE`) is not read, because that would download it. FIM reports `[SKIP]` with "cloud placeholder, not downloaded". `--include-offline` reads such files anyway.
+- When a link is followed, the target shown is the path of the open content handle (`/proc/self/fd`, `F_GETPATH`, `GetFinalPathNameByHandleW`), never the text of the link, so it always names the file that was hashed.
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
 - Paths read from a baseline are validated: no absolute paths, no `..` segments, no NUL bytes. A baseline is untrusted input.
@@ -286,7 +293,9 @@ For every regular file FIM:
 2. Reads size, modification time and file identity from the open handle (`fstat` / `GetFileInformationByHandle`).
 3. Streams the content through the hash from that same handle.
 4. Reads the metadata again from the handle.
-5. Reports `[CHG]` instead of a digest if anything differs.
+5. Reports `[CHG]` instead of a digest if anything differs, or if the number of bytes read is not the size from step 2. The byte count is not checked if that size was 0, because pseudo-files such as those in `/proc` always report 0.
+
+On Windows, step 1 first opens the file with the share mode `FILE_SHARE_READ` only, so that no program can write to it while it is hashed. If another program already has it open for writing, this fails with `ERROR_SHARING_VIOLATION`. FIM then opens it with full sharing, hashes it, and reports `[CHG]` with "in use, may have changed", because Windows can delay updating the modification time until the writer closes the file.
 
 FIM never checks a file by path and then opens it by path.
 
@@ -449,6 +458,7 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `--force` | Allow overwriting an existing output file |
 | `--follow-symlinks` | Follow symbolic links |
 | `--cross-mounts` | Cross filesystem boundaries |
+| `--include-offline` | Read cloud placeholders, which downloads them (Windows) |
 | `--require-signature` | Treat an unsigned baseline as an error |
 | `--pubkey <file>` | Public key for signature checks |
 | `--expect-id <id>` | Accept only this baseline ID |
@@ -513,7 +523,7 @@ All application logic is platform-independent; only the filesystem layer has sep
 
 Every layer above `fs.h` compiles unchanged on all three platforms; porting work is confined to the two backend files.
 
-- **Windows paths** are UTF-16 internally and converted to the baseline encoding at the filesystem boundary. All Windows file calls use the wide-character (`W`) APIs, with `\\?\` long-path prefixes for deep trees.
+- **Windows paths** are UTF-16 internally and converted to the baseline encoding at the filesystem boundary. Paths given by the user are opened with the wide-character (`W`) APIs and a `\\?\` long-path prefix; everything inside a tree is opened by name relative to its parent handle with `NtCreateFile`. It is used because it is the Windows equivalent of `openat`: Win32 has no function that opens relative to a directory handle (see section 5.2). It also has no path-length limit.
 - **Metadata** is returned in one internal structure where each field is either present or marked unsupported. FIM never invents a POSIX mode on Windows or a SID on Linux.
 - **Case and Unicode differences** are handled at comparison time with warnings, not by rewriting stored paths.
 - **macOS** shares the POSIX backend, with small additions for APFS normalisation behaviour and, later, extended attributes.
@@ -556,7 +566,7 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a cross-platform file hashing tool.
 2. **Milestone 2 — Filesystem layer.** Platform abstraction for traversal and metadata; safe traversal (`openat` + `O_NOFOLLOW`, reparse-point handling); special-file detection; TOCTOU-safe hashing with `[CHG]`; path encoding rules (UTF-8, UTF-16, base64 fallback); exclusion matching; error handling.
    - Deliverable: a safe recursive hashing tool.
-3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; fuzz targets for the baseline parser running in CI.
+3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; `--max-depth`; retry a file once before reporting `[CHG]`; fuzz targets for the baseline parser running in CI.
    - Deliverable: a working integrity checker.
 4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256.
    - Deliverable: a complete command-line utility.

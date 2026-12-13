@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Integration tests for the fim command line. Standard library only.
 
-    test_cli.py --list                  print the test names
-    test_cli.py --fim PATH [NAME ...]   run some or all tests
+    test_cli.py --list                               print the test names
+    test_cli.py --fim PATH --probe PATH [NAME ...]   run some or all tests
 
 Exits 77 if everything selected was skipped, which CTest reports as "Skipped".
 """
@@ -11,13 +11,24 @@ import argparse
 import hashlib
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+
+if os.name == "nt":
+    import _winapi
+    import ctypes
+    import cloud_files
+else:
+    import resource
 
 WINDOWS = os.name == "nt"
 LINUX = sys.platform.startswith("linux")
+MACOS = sys.platform == "darwin"
 SKIPPED = 77
 BUFFER_SIZE = 65536  # FIM_READ_CHUNK_SIZE in src/core/hash_file.h
 LABELS = {"sha256": "SHA-256", "sha512": "SHA-512"}
@@ -61,11 +72,67 @@ def block(name, digest, algorithm="sha256"):
     )
 
 
+def type_block(name, kind):
+    """The exact output for an object without a digest."""
+    return f"File:      {name}\nType:      {kind}\n"
+
+
+def shown(path):
+    """A path as fim prints it."""
+    return path.replace("\\", "\\\\")
+
+
+def sha256(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+NOT_FOLLOWED = "symbolic link (not followed)"
+FOLLOWED = "symbolic link to a directory (followed)"
+OTHER_FILESYSTEM = "directory on another filesystem (not entered)"
+
+
+class Walk:
+    """Steps through walk_probe. The walk is paused whenever control is in the test."""
+
+    def __init__(self, test, mode):
+        self.test = test
+        self.process = subprocess.Popen(
+            [test.probe, mode, "root"],
+            cwd=test.dir,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+        )
+        test.addCleanup(self.stop)
+
+    def stop(self):
+        self.process.kill()
+        self.process.communicate()
+
+    def pause_at(self, path):
+        """Checks that path is the next object; it is now open but has not been read."""
+        self.test.assertEqual(self.process.stdout.readline(), path + "\n")
+
+    def resume(self):
+        """Finishes the current object; returns [result, target]."""
+        self.process.stdin.write("\n")
+        self.process.stdin.flush()
+        return self.process.stdout.readline().rstrip("\n").split("\t")
+
+    def finish(self):
+        """Checks that nothing is left and that the probe was successful."""
+        stdout, stderr = self.process.communicate(timeout=30)
+        self.test.assertEqual((stdout, stderr, self.process.returncode), ("", "", 0))
+
+
 class CliTest(unittest.TestCase):
     fim = None
+    probe = None
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="fim-test-")
+        # Resolved, because fim shows real paths: macOS links /tmp, Windows has short names.
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="fim-test-"))
         self.addCleanup(shutil.rmtree, self.dir)
 
     def path(self, name):
@@ -74,7 +141,11 @@ class CliTest(unittest.TestCase):
     def write(self, name, content):
         with open(self.path(name), "xb") as file:
             file.write(content)
-        return hashlib.sha256(content).hexdigest()
+        return sha256(content)
+
+    def mkdir(self, *names):
+        for name in names:
+            os.mkdir(self.path(name))
 
     def symlink(self, target, name, directory=False):
         try:
@@ -85,6 +156,40 @@ class CliTest(unittest.TestCase):
                 self.skipTest(f"cannot create symbolic links on this Windows account: {error}")
             raise
 
+    def link_directory(self, target, name):
+        """Links to a directory given by absolute path. A junction needs no privilege."""
+        if WINDOWS:
+            _winapi.CreateJunction(target, self.path(name))
+        else:
+            os.symlink(target, self.path(name))
+
+    def remove_directory_link(self, name):
+        if WINDOWS:
+            os.rmdir(self.path(name))
+        else:
+            os.remove(self.path(name))
+
+    def deny_reading(self, name):
+        path = self.path(name)
+        if WINDOWS:
+            user = os.environ["USERNAME"]
+            # Registered first, so access is restored even if a later step fails.
+            self.addCleanup(self.run_tool, "icacls", path, "/remove:d", user)
+            # RD is "read data" or "list directory". The broader R also denies rights icacls
+            # needs to undo this.
+            self.run_tool("icacls", path, "/deny", f"{user}:(RD)")
+        elif os.geteuid() == 0:
+            self.skipTest("root bypasses permission checks")
+        else:
+            self.addCleanup(os.chmod, path, 0o700)
+            os.chmod(path, 0)
+        if WINDOWS and os.path.isdir(path):
+            # Python lists directories with backup semantics, so an administrator's shell that
+            # enables backup privilege, like the one in CI, can still list this one.
+            return
+        with self.assertRaises(PermissionError):  # the fixture itself must work
+            os.listdir(path) if os.path.isdir(path) else open(path, "rb").close()
+
     def run_tool(self, *command):
         """Runs a system tool needed to build a fixture; failure fails the test."""
         result = subprocess.run(
@@ -92,7 +197,7 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, f"{command}: {result.stdout!r}")
 
-    def run_fim(self, *args, timeout=30):
+    def run_fim(self, *args, timeout=30, **options):
         """Runs fim in the temp directory; returns (exit code, stdout, stderr)."""
         result = subprocess.run(
             [self.fim, *args],
@@ -101,6 +206,7 @@ class CliTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
+            **options,
         )
         newline = os.linesep.encode()
         stdout, stderr = (
@@ -122,6 +228,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertEqual(code, 3)
 
+    def check_tree(self, args, blocks, errors=(), **options):
+        """Checks the blocks on stdout, the lines on stderr, and the exit code."""
+        code, stdout, stderr = self.run_fim("hash", *args, **options)
+        self.assertEqual(stdout, "\n".join(blocks))
+        self.assertEqual(stderr, "".join(f"fim: {error}\n" for error in errors))
+        self.assertEqual(code, 3 if errors else 0)
+
     # Symbolic links
 
     def test_symlink_refused(self):
@@ -133,7 +246,8 @@ class CliTest(unittest.TestCase):
         digest = self.write("target.txt", b"content")
         self.symlink("target.txt", "link")
         self.check_ok(
-            ["hash", "--follow-symlinks", "link"], block("link -> target.txt", digest)
+            ["hash", "--follow-symlinks", "link"],
+            block(f"link -> {shown(self.path('target.txt'))}", digest),
         )
         # The flag changes nothing for a file that is not a link.
         self.check_ok(["hash", "--follow-symlinks", "target.txt"], block("target.txt", digest))
@@ -143,10 +257,37 @@ class CliTest(unittest.TestCase):
         self.check_file_error(["hash", "link"], "link", "is a symbolic link")
         self.check_file_error(["hash", "--follow-symlinks", "link"], "link", "not found")
 
+    def test_symlink_chain(self):
+        """The final file is shown, not the next link."""
+        digest = self.write("target.txt", b"content")
+        self.symlink("target.txt", "middle")
+        self.symlink("middle", "link")
+        self.check_ok(
+            ["hash", "--follow-symlinks", "link"],
+            block(f"link -> {shown(self.path('target.txt'))}", digest),
+        )
+
+    def test_symlink_to_deleted_lookalike(self):
+        """Linux reports deleted files with this suffix, but here it is part of the name."""
+        digest = self.write("x (deleted)", b"content")
+        self.symlink("x (deleted)", "link")
+        self.check_ok(
+            ["hash", "--follow-symlinks", "link"],
+            block(f"link -> {shown(self.path('x (deleted)'))}", digest),
+        )
+
     def test_symlink_to_directory(self):
-        os.mkdir(self.path("somedir"))
-        self.symlink("somedir", "link", directory=True)
-        self.check_file_error(["hash", "--follow-symlinks", "link"], "link", "is a directory")
+        self.mkdir("somedir")
+        digest = self.write("somedir/file", b"content")
+        self.link_directory(self.path("somedir"), "link")
+        self.check_file_error(["hash", "link"], "link", "is a symbolic link")
+        self.check_tree(
+            ["--follow-symlinks", "link"],
+            [
+                type_block(f"link -> {shown(self.path('somedir'))}", FOLLOWED),
+                block("link/file", digest),
+            ],
+        )
 
     def test_symlink_loop(self):
         self.symlink("b", "a")
@@ -155,28 +296,499 @@ class CliTest(unittest.TestCase):
             ["hash", "--follow-symlinks", "a"], "a", "too many levels of symbolic links"
         )
 
-    # Directories and mixed operands
+    # Directories
 
-    def test_directory(self):
-        os.mkdir(self.path("somedir"))
-        self.check_file_error(["hash", "somedir"], "somedir", "is a directory")
+    def test_empty_directory(self):
+        self.mkdir("root")
+        self.check_tree(["root"], [])
 
     def test_mixed_operands(self):
         good = self.write("good.txt", b"one")
         good2 = self.write("good2.txt", b"two")
-        os.mkdir(self.path("somedir"))
-        code, stdout, stderr = self.run_fim(
-            "hash", "good.txt", "somedir", "missing.txt", "good2.txt"
+        self.mkdir("somedir")
+        inner = self.write("somedir/inner", b"three")
+        self.check_tree(
+            ["good.txt", "somedir", "missing.txt", "good2.txt"],
+            [block("good.txt", good), block("somedir/inner", inner), block("good2.txt", good2)],
+            ["missing.txt: not found"],
         )
-        self.assertEqual(stdout, block("good.txt", good) + "\n" + block("good2.txt", good2))
-        self.assertEqual(stderr, "fim: somedir: is a directory\nfim: missing.txt: not found\n")
-        self.assertEqual(code, 3)
+
+    def test_tree_order(self):
+        """Sorted by the bytes of the whole path, so "-" comes before "/"."""
+        self.mkdir("root", "root/a", "root/a/empty", "root/a-d", "root/z")
+        names = ["a-b", "a-d/file", "a/c", "a/d", "a0", "b", "z/last", "\u00e9"]
+        for name in reversed(names):
+            self.write("root/" + name, name.encode())
+        self.check_tree(
+            ["root"], [block(f"root/{name}", sha256(name.encode())) for name in names]
+        )
+        self.check_tree(["root/"], [block(f"root/{n}", sha256(n.encode())) for n in names])
+
+    def test_hidden_files_and_hard_links(self):
+        self.mkdir("root")
+        digest = self.write("root/.hidden", b"content")
+        os.link(self.path("root/.hidden"), self.path("root/hard"))
+        self.check_tree(["root"], [block("root/.hidden", digest), block("root/hard", digest)])
+
+    def test_tree_links_not_followed(self):
+        self.mkdir("root", "outside")
+        self.write("outside/secret", b"secret")
+        digest = self.write("root/file", b"content")
+        self.symlink("file", "root/inside")
+        self.symlink("nowhere", "root/dangling")
+        self.symlink("loop", "root/loop")
+        self.link_directory(self.path("outside"), "root/out")
+        self.check_tree(
+            ["root"],
+            [
+                type_block("root/dangling -> nowhere", NOT_FOLLOWED),
+                block("root/file", digest),
+                type_block("root/inside -> file", NOT_FOLLOWED),
+                type_block("root/loop -> loop", NOT_FOLLOWED),
+                type_block(f"root/out -> {shown(self.path('outside'))}", NOT_FOLLOWED),
+            ],
+        )
+
+    def test_tree_links_followed(self):
+        self.mkdir("root", "outside")
+        secret = self.write("outside/secret", b"secret")
+        digest = self.write("root/file", b"content")
+        self.symlink("file", "root/inside")
+        self.symlink("nowhere", "root/dangling")
+        self.symlink("loop", "root/loop")
+        self.link_directory(self.path("outside"), "root/out")
+        self.check_tree(
+            ["--follow-symlinks", "root"],
+            [
+                block("root/file", digest),
+                block(f"root/inside -> {shown(self.path('root' + os.sep + 'file'))}", digest),
+                type_block(f"root/out -> {shown(self.path('outside'))}", FOLLOWED),
+                block("root/out/secret", secret),
+            ],
+            [
+                "root/dangling: not found",
+                "root/loop: too many levels of symbolic links",
+            ],
+        )
+
+    def test_link_to_ancestor(self):
+        self.mkdir("root", "root/sub")
+        digest = self.write("root/sub/file", b"content")
+        self.link_directory(self.path("root"), "root/sub/up")
+        self.check_tree(
+            ["--follow-symlinks", "root"],
+            [block("root/sub/file", digest)],
+            ["root/sub/up: link leads back to a directory that contains it"],
+        )
+
+    def test_unreadable_entries(self):
+        self.mkdir("root", "root/locked")
+        self.write("root/locked/hidden", b"hidden")
+        self.write("root/denied", b"denied")
+        first = self.write("root/a", b"a")
+        last = self.write("root/z", b"z")
+        self.deny_reading("root/denied")
+        self.deny_reading("root/locked")
+        self.check_tree(
+            ["root"],
+            [block("root/a", first), block("root/z", last)],
+            ["root/denied: permission denied", "root/locked: permission denied"],
+        )
+        self.check_tree(["root/locked"], [], ["root/locked: permission denied"])
+        # An excluded directory is not even opened.
+        self.check_tree(
+            ["-e", "locked/", "--exclude=denied", "root"],
+            [block("root/a", first), block("root/z", last)],
+        )
+
+    def make_deep_tree(self, depth):
+        """Returns the relative path of a file inside depth directories with long names."""
+        names = ["d" * 50] * depth
+        self.mkdir("root")
+        if WINDOWS:
+            # shutil.rmtree needs the prefix too, so clean up before the normal cleanup runs.
+            prefix = "\\\\?\\"
+            self.addCleanup(shutil.rmtree, prefix + self.path("root"))
+            directory = os.path.join(prefix + self.path("root"), *names)
+            os.makedirs(directory)
+            with open(os.path.join(directory, "file"), "xb") as file:
+                file.write(b"deep")
+        else:
+            fd = os.open(self.path("root"), os.O_RDONLY)
+            for name in names:
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with open(os.open("file", os.O_WRONLY | os.O_CREAT, dir_fd=fd), "wb") as file:
+                file.write(b"deep")
+            os.close(fd)
+        return "/".join(["root", *names, "file"])
+
+    def test_deep_tree(self):
+        """Longer than PATH_MAX (4096 on Linux) and MAX_PATH (260 on Windows)."""
+        name = self.make_deep_tree(100)
+        self.assertGreater(len(name), 5000)
+        self.check_tree(["root"], [block(name, sha256(b"deep"))])
+
+    @unittest.skipIf(WINDOWS, "Windows has no small limit on open files")
+    def test_open_file_limit(self):
+        name = self.make_deep_tree(100)
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        self.check_tree(
+            ["root"],
+            [block(name, sha256(b"deep"))],
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (50, hard)),
+        )
+        # If the limit cannot be raised, the part that was not checked is reported.
+        code, stdout, stderr = self.run_fim(
+            "hash",
+            "root",
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (50, 50)),
+        )
+        self.assertRegex(stderr, r"\Afim: root/[d/]+: too many open files\n\Z")
+        self.assertEqual((code, stdout), (3, ""))
+
+    # Special files
+
+    @unittest.skipIf(WINDOWS, "no FIFOs or socket files that Python can create on Windows")
+    def test_special_files(self):
+        self.mkdir("root")
+        # With no permissions, opening it would fail: the type proves it was not opened.
+        os.mkfifo(self.path("root/fifo"), 0)
+        os.chmod(self.path("root/fifo"), 0)
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(self.path("root/socket"))
+        os.symlink("/dev/zero", self.path("root/zero"))
+        special = [
+            type_block("root/fifo", "FIFO (not read)"),
+            type_block("root/socket", "socket (not read)"),
+        ]
+        self.check_tree(["root"], [*special, type_block("root/zero -> /dev/zero", NOT_FOLLOWED)])
+        self.check_tree(
+            ["--follow-symlinks", "root"],
+            [*special, type_block("root/zero -> (path unavailable)", "character device (not read)")],
+        )
+
+    def test_device_operand(self):
+        self.check_file_error(["hash", os.devnull], os.devnull, "is not a regular file")
+
+    # Mounts
+
+    def make_other_filesystem(self):
+        """Returns a directory on another filesystem, and links or mounts it at root/mount."""
+        if MACOS:
+            image = self.path("image.dmg")
+            self.run_tool("hdiutil", "create", "-size", "4m", "-fs", "HFS+", "-volname", "t", image)
+            self.mkdir("root/mount")
+            mount = self.path("root/mount")
+            self.run_tool("hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image)
+            self.addCleanup(self.run_tool, "hdiutil", "detach", "-force", mount)
+            return mount
+        candidates = [f"{letter}:\\" for letter in "DEFGH"] if WINDOWS else ["/dev/shm"]
+        for parent in candidates:
+            try:
+                if os.stat(parent).st_dev == os.stat(self.dir).st_dev:
+                    continue
+                other = tempfile.mkdtemp(prefix="fim-test-", dir=parent)
+            except OSError:
+                continue
+            self.addCleanup(shutil.rmtree, other)
+            self.link_directory(other, "root/mount")
+            return other
+        self.skipTest("no second writable filesystem")
+
+    def test_mount_boundary(self):
+        self.mkdir("root")
+        other = self.make_other_filesystem()
+        with open(os.path.join(other, "file"), "xb") as file:
+            file.write(b"content")
+        name = "root/mount" if MACOS else f"root/mount -> {shown(other)}"
+        self.check_tree(["--follow-symlinks", "root"], [type_block(name, OTHER_FILESYSTEM)])
+
+        _, stdout, _ = self.run_fim("hash", "--follow-symlinks", "--cross-mounts", "root")
+        self.assertIn(block("root/mount/file", sha256(b"content")), stdout)
+        self.assertNotIn(OTHER_FILESYSTEM, stdout)
+        # The boundary is relative to the directory given, wherever that is.
+        _, stdout, _ = self.run_fim("hash", other)
+        self.assertIn(sha256(b"content"), stdout)
+
+    # Exclusions
+
+    def test_exclusions(self):
+        self.mkdir("root", "root/cache", "root/src", "root/src/cache")
+        for name in ("a.log", "cache/x", "keep", "src/B.LOG", "src/cache/x", "src/main.c"):
+            self.write("root/" + name, name.encode())
+
+        def check(args, names):
+            blocks = [block(f"root/{name}", sha256(name.encode())) for name in names]
+            self.check_tree([*args, "root"], blocks)
+
+        check(
+            ["--exclude", "*.log", "--exclude", "cache/"], ["keep", "src/B.LOG", "src/main.c"]
+        )
+        check(["-e", "*.log", "-e", "cache/", "--exclude-icase"], ["keep", "src/main.c"])
+        check(["-e", "/cache", "-e", "*.[lL][oO][gG]"], ["keep", "src/cache/x", "src/main.c"])
+        check(["-e", "src/**"], ["a.log", "cache/x", "keep"])
+        # Patterns apply inside directories, not to what the user names.
+        self.check_tree(["-e", "keep", "root/keep"], [block("root/keep", sha256(b"keep"))])
+
+    # Changes during a walk
+
+    def make_race_tree(self):
+        """root/a/file, root/b and, outside the root, a decoy for root/a."""
+        self.mkdir("root", "root/a", "outside")
+        self.write("root/a/file", b"original")
+        self.write("outside/file", b"decoy")
+        self.write("root/b", b"b")
+
+    def test_race_listed_directory_replaced_by_link(self):
+        self.make_race_tree()
+        walk = Walk(self, "nofollow")
+        walk.pause_at("a")
+        os.rename(self.path("root/a"), self.path("moved"))
+        self.link_directory(self.path("outside"), "root/a")
+        self.assertEqual(walk.resume(), ["-", "-"])
+        walk.pause_at("a/file")  # still the directory that was opened
+        self.assertEqual(walk.resume(), ["sha256:" + sha256(b"original"), "-"])
+        walk.pause_at("b")
+        self.assertEqual(walk.resume(), ["sha256:" + sha256(b"b"), "-"])
+        walk.finish()
+
+    def test_race_unopened_directory_replaced_by_link(self):
+        self.make_race_tree()
+        self.mkdir("root/z")
+        self.write("root/z/file", b"original")
+        walk = Walk(self, "nofollow")
+        walk.pause_at("a")
+        walk.resume()
+        walk.pause_at("a/file")
+        walk.resume()
+        walk.pause_at("b")
+        os.rename(self.path("root/z"), self.path("moved"))
+        self.link_directory(self.path("outside"), "root/z")
+        walk.resume()
+        walk.pause_at("z")
+        self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        walk.finish()
+
+    def check_refused(self, change, *args):
+        """On Windows nobody can write to or delete a file while fim has it open."""
+        with self.assertRaises(PermissionError):
+            change(*args)
+
+    def check_changed(self, change):
+        self.mkdir("root")
+        self.write("root/file", b"x" * 100)
+        time.sleep(0.05)  # longer than a tick of the clock that timestamps files
+        walk = Walk(self, "nofollow")
+        walk.pause_at("file")
+        if WINDOWS:
+            self.check_refused(change, self.path("root/file"))
+            self.assertEqual(walk.resume(), ["sha256:" + sha256(b"x" * 100), "-"])
+        else:
+            change(self.path("root/file"))
+            self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        walk.finish()
+
+    def test_race_file_appended(self):
+        def change(path):
+            with open(path, "ab") as file:
+                file.write(b"y")
+
+        self.check_changed(change)
+
+    def test_race_file_truncated(self):
+        self.check_changed(lambda path: os.truncate(path, 10))
+
+    @staticmethod
+    def rewrite(path):
+        with open(path, "r+b") as file:
+            file.write(b"y" * 100)
+
+    def test_race_file_rewritten_same_size(self):
+        self.check_changed(self.rewrite)
+
+    def test_race_modification_time_restored(self):
+        def change(path):
+            before = os.stat(path)
+            self.rewrite(path)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(os.stat(path).st_mtime_ns, before.st_mtime_ns)
+
+        self.check_changed(change)
+
+    def make_link_race(self):
+        self.mkdir("root")
+        self.write("first", b"first")
+        self.write("second", b"second")
+        self.symlink(os.path.join("..", "first"), "root/link")
+        walk = Walk(self, "follow")
+        walk.pause_at("link")
+        return walk
+
+    def test_race_link_retargeted(self):
+        """The shown path and the digest both belong to the file that was opened."""
+        walk = self.make_link_race()
+        os.remove(self.path("root/link"))
+        self.symlink(os.path.join("..", "second"), "root/link")
+        self.assertEqual(
+            walk.resume(), ["sha256:" + sha256(b"first"), shown(self.path("first"))]
+        )
+        walk.finish()
+
+    def test_race_link_target_deleted(self):
+        walk = self.make_link_race()
+        if WINDOWS:
+            self.check_refused(os.remove, self.path("first"))
+            self.assertEqual(
+                walk.resume(), ["sha256:" + sha256(b"first"), shown(self.path("first"))]
+            )
+        else:
+            os.remove(self.path("first"))
+            self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        walk.finish()
+
+    @unittest.skipIf(WINDOWS, "Windows cannot replace names atomically while they are open")
+    def test_race_stress(self):
+        """Names flip between files and links while fim runs; no link may ever be followed.
+
+        This covers the instant between classifying a name and opening it, where walk_probe
+        cannot pause. It can miss a defect, but it cannot fail without one.
+        """
+        self.mkdir("root", "spare")
+        decoy = self.write("decoy", b"decoy")
+        names = [f"root/{i}" for i in range(50)]
+        for name in names:
+            self.write(name, b"real")
+        stop = threading.Event()
+
+        def flip():
+            while not stop.is_set():
+                for name in names:
+                    os.symlink("../decoy", self.path("spare/link"))
+                    os.replace(self.path("spare/link"), self.path(name))
+                    self.write("spare/file", b"real")
+                    os.replace(self.path("spare/file"), self.path(name))
+
+        thread = threading.Thread(target=flip)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                _, stdout, stderr = self.run_fim("hash", "root")
+                self.assertNotIn(decoy, stdout)
+                self.assertRegex(stderr, r"\A(fim: \[CHG\] root/\d+: [^\n]*\n)*\Z")
+        finally:
+            stop.set()
+            thread.join()
+
+    def test_file_open_for_writing(self):
+        """Windows can delay the timestamps of a file until its writer closes it."""
+        self.mkdir("root")
+        self.write("root/busy", b"busy")
+        other = self.write("root/other", b"other")
+        busy = [] if WINDOWS else [block("root/busy", sha256(b"busy"))]
+        errors = ["[CHG] root/busy: in use, may have changed"] if WINDOWS else []
+        with open(self.path("root/busy"), "r+b"):
+            self.check_tree(["root"], [*busy, block("root/other", other)], errors)
+        with open(self.path("root/busy"), "rb"):  # a reader does not matter
+            self.check_tree(["root/busy"], [block("root/busy", sha256(b"busy"))])
+
+    @unittest.skipUnless(LINUX, "needs /proc and /sys")
+    def test_size_differs_from_content(self):
+        with open("/proc/version", "rb") as file:
+            digest = sha256(file.read())
+        self.assertEqual(os.path.getsize("/proc/version"), 0)
+        self.check_ok(["hash", "/proc/version"], block("/proc/version", digest))
+        # Claims a whole page but holds a few bytes, and its metadata does not change.
+        name = "/sys/kernel/uevent_seqnum"
+        self.assertEqual(os.path.getsize(name), os.sysconf("SC_PAGE_SIZE"))
+        self.check_tree([name], [], [f"[CHG] {name}: changed while being hashed"])
+
+    # Cloud placeholders
+
+    @unittest.skipUnless(WINDOWS, "only Windows marks files as offline")
+    def test_offline_file(self):
+        self.mkdir("root")
+        digest = self.write("root/a", b"a")
+        other = self.write("root/b", b"b")
+        set_attributes = ctypes.windll.kernel32.SetFileAttributesW
+        offline = 0x1000  # FILE_ATTRIBUTE_OFFLINE
+        self.assertTrue(set_attributes(ctypes.c_wchar_p(self.path("root/a")), offline))
+        message = "cloud placeholder, not downloaded"
+        code, stdout, stderr = self.run_fim("hash", "root")
+        self.assertEqual(stderr, f"fim: [SKIP] root/a: {message}\n")
+        self.assertEqual((code, stdout), (0, block("root/b", other)))
+        self.check_tree(["root/a"], [], [f"[SKIP] root/a: {message}"])
+        self.check_tree(
+            ["--include-offline", "root"], [block("root/a", digest), block("root/b", other)]
+        )
+
+    @unittest.skipUnless(WINDOWS, "needs the Windows Cloud Files API")
+    def test_cloud_placeholder(self):
+        """A real placeholder, as OneDrive makes them, but with no provider to fetch it."""
+        self.mkdir("root")
+        local = self.write("root/local", b"local")
+        try:
+            self.addCleanup(cloud_files.unregister, self.path("root"))
+            cloud_files.register(self.path("root"))
+            cloud_files.create_placeholder(self.path("root"), "remote", 1000)
+        except OSError as error:
+            self.skipTest(f"cannot create cloud placeholders here: {error}")
+        self.assertEqual(os.path.getsize(self.path("root/remote")), 1000)
+        code, stdout, stderr = self.run_fim("hash", "root")
+        self.assertEqual(
+            stderr, "fim: [SKIP] root/remote: cloud placeholder, not downloaded\n"
+        )
+        self.assertEqual((code, stdout), (0, block("root/local", local)))
+        # The flag makes fim read it, which fails because nothing can deliver the content.
+        code, stdout, stderr = self.run_fim("hash", "--include-offline", "root/remote")
+        self.assertRegex(stderr, r"\Afim: root/remote: [^\n]+\n\Z")
+        self.assertEqual((code, stdout), (3, ""))
+
+    def test_change_during_hash(self):
+        """The real program, with a file that grows until it has finished."""
+        self.mkdir("root")
+        self.write("root/big", b"")
+        if WINDOWS:
+            self.run_tool("fsutil", "sparse", "setflag", self.path("root/big"))
+        size = 500_000_000
+        os.truncate(self.path("root/big"), size)
+        other = self.write("root/other", b"other")
+        # Opened first, because on Windows nobody can open it for writing once fim has.
+        with open(self.path("root/big"), "ab") as file:
+            process = subprocess.Popen(
+                [self.fim, "hash", "root"],
+                cwd=self.dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+            )
+            self.addCleanup(process.communicate)
+            self.addCleanup(process.kill)
+            while process.poll() is None:
+                if size < 600_000_000:  # at most this much, in case fim reads slowly
+                    size += file.write(b"more")
+                    file.flush()
+                time.sleep(0.001)
+        stdout, stderr = process.communicate(timeout=60)
+        reason = "(changed while being hashed|in use, may have changed)" if WINDOWS else (
+            "changed while being hashed"
+        )
+        self.assertRegex(stderr, rf"\Afim: \[CHG\] root/big: {reason}\n\Z")
+        self.assertEqual(stdout, block("root/other", other))
+        self.assertEqual(process.returncode, 3)
 
     # Odd names
 
-    def check_name(self, name, shown):
+    def check_name(self, name, shown_name):
         digest = self.write(name, b"content")
-        self.check_ok(["hash", "--", name], block(shown, digest))
+        self.check_ok(["hash", "--", name], block(shown_name, digest))
+        self.mkdir("root")
+        os.rename(self.path(name), self.path(os.path.join("root", name)))
+        self.check_tree(["root"], [block(f"root/{shown_name}", digest)])
 
     def test_name_with_spaces(self):
         self.check_name("a file  name", "a file  name")
@@ -198,6 +810,18 @@ class CliTest(unittest.TestCase):
     @unittest.skipUnless(LINUX, "only Linux filesystems accept names that are not UTF-8")
     def test_name_with_invalid_utf8(self):
         self.check_name(os.fsdecode(b"bad\xff\xc3name"), "bad\\xFF\\xC3name")
+
+    @unittest.skipUnless(WINDOWS, "unpaired surrogates exist only in Windows names")
+    def test_name_with_unpaired_surrogate(self):
+        self.check_name("bad\ud800name", "bad\\xED\\xA0\\x80name")
+
+    @unittest.skipIf(MACOS, "one file on macOS, which ignores normalization in names")
+    def test_names_differing_in_normalization(self):
+        self.mkdir("root")
+        names = ["cafe\u0301", "caf\u00e9"]
+        for name in names:
+            self.write("root/" + name, name.encode())
+        self.check_tree(["root"], [block(f"root/{n}", sha256(n.encode())) for n in names])
 
     # Content
 
@@ -257,19 +881,7 @@ class CliTest(unittest.TestCase):
 
     def test_permission_denied(self):
         self.write("secret", b"content")
-        secret = self.path("secret")
-        if WINDOWS:
-            user = os.environ["USERNAME"]
-            # Registered first, so access is restored even if a later step fails.
-            self.addCleanup(self.run_tool, "icacls", secret, "/remove:d", user)
-            # RD is "read data". The broader R also denies rights icacls needs to undo this.
-            self.run_tool("icacls", secret, "/deny", f"{user}:(RD)")
-        elif os.geteuid() == 0:
-            self.skipTest("root bypasses permission checks")
-        else:
-            os.chmod(secret, 0)
-        with self.assertRaises(PermissionError):  # the fixture itself must work
-            open(secret, "rb").close()
+        self.deny_reading("secret")
         self.check_file_error(["hash", "secret"], "secret", "permission denied")
 
     @unittest.skipIf(WINDOWS, "no FIFOs in the Windows filesystem")
@@ -293,6 +905,7 @@ class CliTest(unittest.TestCase):
         cases = {
             "unknown option: --frobnicate": ["hash", "--frobnicate", "file"],
             "unknown algorithm: md5": ["hash", "-a", "md5", "file"],
+            "invalid exclusion pattern: !keep": ["hash", "-e", "!keep", "file"],
             "no files given": ["hash"],
             "no command given": [],
         }
@@ -321,6 +934,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--fim")
+    parser.add_argument("--probe")
     parser.add_argument("names", nargs="*")
     options = parser.parse_args()
 
@@ -328,9 +942,10 @@ def main():
     if options.list:
         print("\n".join(names))
         return 0
-    if options.fim is None:
-        parser.error("--fim is required")
+    if options.fim is None or options.probe is None:
+        parser.error("--fim and --probe are required")
     CliTest.fim = os.path.abspath(options.fim)
+    CliTest.probe = os.path.abspath(options.probe)
 
     suite = unittest.TestSuite(CliTest(name) for name in options.names or names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

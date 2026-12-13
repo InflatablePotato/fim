@@ -1,0 +1,58 @@
+#ifndef FIM_CORE_PATH_H
+#define FIM_CORE_PATH_H
+
+/*
+ * Path encoding, spec section 6.1.
+ *
+ * Internally a path is a NUL-terminated byte string. On POSIX it holds the raw bytes of the name.
+ * On Windows it holds UTF-8, except that an unpaired surrogate is kept as the three bytes UTF-8
+ * would use if surrogates were allowed ("WTF-8"), so that every legal name survives a round trip.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/status.h"
+
+/*
+ * Returns the length of the valid UTF-8 sequence at s, or 0 if there is none. s must be
+ * NUL-terminated; the terminator itself counts as a sequence of length 1.
+ */
+size_t fim_utf8_sequence_length(const char *s);
+
+/* Converts a UTF-16 name to the internal form. Rejects NUL units. The caller frees *path. */
+fim_status fim_path_from_utf16(const uint16_t *units, size_t count, char **path);
+
+/*
+ * Converts the internal form back to UTF-16. *units has a NUL terminator, which *count excludes.
+ * The caller frees *units.
+ */
+fim_status fim_path_to_utf16(const char *path, uint16_t **units, size_t *count);
+
+/* Joins with "/", unless dir is empty or already ends in "/". The caller frees *joined. */
+fim_status fim_path_join(const char *dir, const char *name, char **joined);
+
+/* The stored form of a path: either path alone, or path_b64 with path_display. */
+typedef struct {
+    char *path;
+    char *path_b64;
+    char *path_display;
+} fim_path_text;
+
+/*
+ * Encodes a path for storage. A path that is not valid Unicode becomes the base64 of its raw
+ * bytes, which are UTF-16LE if utf16 is set (names from Windows). On success, release the result
+ * with fim_path_text_free.
+ */
+fim_status fim_path_encode(const char *path, bool utf16, fim_path_text *text);
+void fim_path_text_free(fim_path_text *text);
+
+/*
+ * Checks an untrusted relative path of the given length. Rejects empty and absolute paths, NUL
+ * bytes, and empty, "." and ".." segments; for Windows also "\" and ":", which would otherwise
+ * separate segments or name a drive or stream. Returns FIM_ERR_INVALID_PATH.
+ */
+fim_status fim_path_validate(const char *path, size_t length, bool windows);
+
+#endif

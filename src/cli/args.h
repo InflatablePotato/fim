@@ -2,6 +2,7 @@
 #define FIM_CLI_ARGS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "core/status.h"
 #include "crypto/digest.h"
@@ -17,8 +18,13 @@ typedef struct {
     fim_command command;
     fim_algorithm algorithm;
     bool follow_symlinks;
+    bool cross_mounts;
+    bool include_offline;
+    bool exclude_ignore_case;
     const char **files; /* points into argv */
-    int file_count;
+    size_t file_count;
+    const char **excludes; /* valid patterns; points into argv */
+    size_t exclude_count;
 } fim_args;
 
 typedef struct {
