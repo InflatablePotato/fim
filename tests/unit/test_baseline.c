@@ -151,7 +151,8 @@ static void test_document(void) {
     CHECK_STR(error.message, "not a FIM baseline");
     for (size_t size = 0; size < sizeof linux_text - 1; size++) {
         if (fim_baseline_parse(linux_text, size, &b, &error) != FIM_ERR_BASELINE) {
-            CHECK(!"a truncated baseline was accepted");
+            (void)fprintf(stderr, "accepted after truncation to %zu bytes\n", size);
+            test_failures++;
             return;
         }
     }

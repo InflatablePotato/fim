@@ -31,7 +31,8 @@ target_link_libraries(walk_probe PRIVATE fim_core)
 # The integration tests need Python; failing here is better than silently not running them.
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(cli_tests "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cli.py")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cli_tests}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${cli_tests}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/baseline_cases.py")
 
 # Register each case separately, so that CTest reports every skipped case by name.
 execute_process(

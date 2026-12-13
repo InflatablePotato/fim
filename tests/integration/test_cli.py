@@ -19,6 +19,8 @@ import threading
 import time
 import unittest
 
+from baseline_cases import BaselineCases
+
 if os.name == "nt":
     import _winapi
     import ctypes
@@ -126,7 +128,7 @@ class Walk:
         self.test.assertEqual((stdout, stderr, self.process.returncode), ("", "", 0))
 
 
-class CliTest(unittest.TestCase):
+class CliTest(BaselineCases, unittest.TestCase):
     fim = None
     probe = None
 
@@ -169,19 +171,28 @@ class CliTest(unittest.TestCase):
         else:
             os.remove(self.path(name))
 
+    def allow_reading(self, name):
+        """Undoes deny_reading, unless the file has been deleted."""
+        path = self.path(name)
+        if not os.path.lexists(path):
+            return
+        if WINDOWS:
+            self.run_tool("icacls", path, "/remove:d", os.environ["USERNAME"])
+        else:
+            os.chmod(path, 0o700)
+
     def deny_reading(self, name):
         path = self.path(name)
+        # Registered first, so access is restored even if a later step fails.
+        self.addCleanup(self.allow_reading, name)
         if WINDOWS:
             user = os.environ["USERNAME"]
-            # Registered first, so access is restored even if a later step fails.
-            self.addCleanup(self.run_tool, "icacls", path, "/remove:d", user)
             # RD is "read data" or "list directory". The broader R also denies rights icacls
             # needs to undo this.
             self.run_tool("icacls", path, "/deny", f"{user}:(RD)")
         elif os.geteuid() == 0:
             self.skipTest("root bypasses permission checks")
         else:
-            self.addCleanup(os.chmod, path, 0o700)
             os.chmod(path, 0)
         if WINDOWS and os.path.isdir(path):
             # Python lists directories with backup semantics, so an administrator's shell that
