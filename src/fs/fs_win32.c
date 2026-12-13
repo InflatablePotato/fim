@@ -3,6 +3,7 @@
 
 #include "fs/fs.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -159,7 +160,7 @@ static fim_status open_path(const wchar_t *path, open_purpose purpose, bool foll
 static fim_status open_child(HANDLE parent, const wchar_t *name, size_t length,
                              open_purpose purpose, bool follow_symlinks, HANDLE *handle) {
     *handle = INVALID_HANDLE_VALUE;
-    if (length > (size_t)MAXUSHORT / sizeof(wchar_t)) {
+    if (length > (size_t)USHRT_MAX / sizeof(wchar_t)) {
         return FIM_ERR_NAME_TOO_LONG;
     }
     UNICODE_STRING object_name;
