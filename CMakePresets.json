@@ -9,7 +9,7 @@
     },
     {
       "name": "debug",
-      "displayName": "Debug with ASan and UBSan (sanitizers are ignored on MSVC)",
+      "displayName": "Debug with ASan and UBSan (only ASan with MSVC)",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",

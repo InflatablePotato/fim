@@ -13,7 +13,7 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer (not on MSVC).
+The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer (MSVC has only the first).
 Every change must build with zero warnings and pass all tests before it is committed.
 
 ## Rules
