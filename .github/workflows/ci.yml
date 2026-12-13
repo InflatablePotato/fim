@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux GCC, os: ubuntu-24.04, cc: gcc, fim: build/debug/fim }
+          - { name: Linux Clang, os: ubuntu-24.04, cc: clang, fim: build/debug/fim }
+          - { name: macOS Clang, os: macos-latest, cc: clang, fim: build/debug/fim }
+          - { name: Windows MSVC, os: windows-latest, cc: cl, fim: build/debug/Debug/fim.exe }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install OpenSSL (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+
+      - name: Install OpenSSL (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+
+      # vcpkg builds OpenSSL from source the first time; the result is cached.
+      - name: Set up vcpkg (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          root="${VCPKG_INSTALLATION_ROOT//\\//}"
+          cache="${GITHUB_WORKSPACE//\\//}/../vcpkg-cache"
+          mkdir -p "$cache"
+          echo "CMAKE_TOOLCHAIN_FILE=$root/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$(cygpath -w "$cache")" >> "$GITHUB_ENV"
+      - name: Cache vcpkg packages (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-
+
+      - name: Configure
+        run: cmake --preset debug
+      - name: Build
+        run: cmake --build --preset debug
+      - name: Test
+        run: ctest --preset debug --output-on-failure
+      - name: Show why tests were skipped
+        if: always()
+        run: grep -h "\.\.\. skipped" build/debug/Testing/Temporary/LastTest.log || echo "No tests were skipped"
+
+      - name: Smoke test
+        run: |
+          "$FIM" --version
+          "$FIM" algorithms
+          "$FIM" hash README.md
+          "$FIM" hash -a sha512 README.md
+        env:
+          FIM: ${{ matrix.fim }}
+
+  format:
+    name: clang-format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: clang-format-18 --version
+      - run: git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run --Werror
