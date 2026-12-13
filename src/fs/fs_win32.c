@@ -712,11 +712,16 @@ static fim_status append_entry(const fim_node *directory, const FILE_FULL_DIR_IN
     if (status != FIM_OK) {
         return status;
     }
-    list->entries[list->count++] = (fim_dir_entry){
+    fim_dir_entry *entry = &list->entries[list->count++];
+    *entry = (fim_dir_entry){
         .name = name,
         .is_directory = entry_is_directory(directory, info, name, follow_symlinks),
         .is_offline = is_offline_file(info->FileAttributes, info->EaSize),
     };
+    if (entry->is_offline) {
+        entry->size = (uint64_t)info->EndOfFile.QuadPart;
+        entry->modified = time_from_ticks(info->LastWriteTime.QuadPart);
+    }
     return FIM_OK;
 }
 

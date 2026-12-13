@@ -114,6 +114,8 @@ typedef struct {
     char *name;
     bool is_directory; /* as fim_fs_open_at would classify it; false if it cannot tell */
     bool is_offline;   /* a cloud placeholder; some can be recognised only before opening them */
+    uint64_t size;     /* this and the next are set only for a placeholder */
+    fim_time modified;
 } fim_dir_entry;
 
 typedef struct {

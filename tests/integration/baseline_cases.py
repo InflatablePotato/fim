@@ -362,7 +362,8 @@ class BaselineCases:
         entry = self.entries()["dir-x"]
         self.assertEqual((entry["status"], entry["reason"]), ("skipped", "cloud_placeholder"))
         self.assertNotIn("hash", entry)
-        self.assertEqual(entry["size"], 1)
+        info = os.stat(self.path("root/dir-x"))
+        self.assertEqual((entry["size"], entry["mtime_ns"]), (1, info.st_mtime_ns))
         self.assertIs(self.load()["scan_complete"], True)
         _, stdout, _ = self.run_fim("info", "base.fim")
         self.assertIn(NO_DIGEST.format(1, 0, 1, 0), stdout)
@@ -392,7 +393,8 @@ class BaselineCases:
             self.skipTest(f"cannot create cloud placeholders here: {error}")
         message = "cloud placeholder, not downloaded"
         self.init(errors=[f"[SKIP] remote: {message}"])
-        self.assertEqual(self.entries()["remote"]["reason"], "cloud_placeholder")
+        entry = self.entries()["remote"]
+        self.assertEqual((entry["reason"], entry["size"]), ("cloud_placeholder", 1000))
         self.scan([f"[SKIP] remote ({message})"], 0)
 
     @unittest.skipUnless(LINUX, "only Linux has these filesystems")

@@ -13,9 +13,9 @@ typedef struct directory directory;
  * directory and its contents: "a", "a-b", "a/c". So a directory gives two steps.
  */
 typedef struct {
-    const char *name; /* owned by the list */
+    const char *name;            /* owned by the list, like the entry */
+    const fim_dir_entry *listed; /* not set in a search key */
     bool is_directory;
-    bool is_offline;
     bool is_contents;
     directory *contents; /* set when the directory itself has been visited */
 } step;
@@ -72,9 +72,7 @@ static fim_status make_steps(directory *dir) {
     size_t used = 0;
     for (size_t i = 0; i < count; i++) {
         const fim_dir_entry *entry = &dir->list.entries[i];
-        step visit = {.name = entry->name,
-                      .is_directory = entry->is_directory,
-                      .is_offline = entry->is_offline};
+        step visit = {.name = entry->name, .listed = entry, .is_directory = entry->is_directory};
         dir->steps[used++] = visit;
         if (entry->is_directory) {
             visit.is_contents = true;
@@ -173,9 +171,15 @@ static bool is_inside_itself(const directory *dir, const fim_node *node) {
  */
 static fim_status open_entry(const walker *w, directory *dir, const step *current, fim_node *node,
                              fim_walk_entry *entry, directory **contents) {
-    if (current->is_offline && !w->options->open.include_offline) {
-        entry->type = FIM_TYPE_REGULAR; /* only files are marked */
-        return FIM_ERR_OFFLINE;         /* even opening it could start a download */
+    if (current->listed->is_offline && !w->options->open.include_offline) {
+        /* Even opening it could start a download, so the listing has to do. Only files are marked.
+         */
+        *node = (fim_node){.metadata = {.type = FIM_TYPE_REGULAR,
+                                        .size = current->listed->size,
+                                        .modified = current->listed->modified}};
+        entry->type = FIM_TYPE_REGULAR;
+        entry->metadata = &node->metadata;
+        return FIM_ERR_OFFLINE;
     }
     fim_status status = fim_fs_open_at(&dir->node, current->name, &w->options->open, node);
     /* The type of a directory decides its place in the order, so it gets no second chance. */
