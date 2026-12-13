@@ -1,0 +1,46 @@
+#include "core/status.h"
+
+const char *fim_status_message(fim_status status) {
+    switch (status) {
+    case FIM_OK:
+        return "success";
+    case FIM_ERR_USAGE:
+        return "invalid usage";
+    case FIM_ERR_NOT_FOUND:
+        return "not found";
+    case FIM_ERR_PERMISSION:
+        return "permission denied";
+    case FIM_ERR_IN_USE:
+        return "in use by another process";
+    case FIM_ERR_IS_SYMLINK:
+        return "is a symbolic link (use --follow-symlinks to hash its target)";
+    case FIM_ERR_SYMLINK_LOOP:
+        return "too many levels of symbolic links";
+    case FIM_ERR_IS_DIRECTORY:
+        return "is a directory";
+    case FIM_ERR_SPECIAL_FILE:
+        return "is not a regular file";
+    case FIM_ERR_NAME_TOO_LONG:
+        return "name too long";
+    case FIM_ERR_NAME_ENCODING:
+        return "name is not valid Unicode";
+    case FIM_ERR_IO:
+        return "I/O error";
+    case FIM_ERR_NO_MEMORY:
+        return "out of memory";
+    case FIM_ERR_CRYPTO:
+        return "cryptographic library error";
+    }
+    return "unknown error";
+}
+
+int fim_status_exit_code(fim_status status) {
+    switch (status) {
+    case FIM_OK:
+        return FIM_EXIT_OK;
+    case FIM_ERR_USAGE:
+        return FIM_EXIT_USAGE;
+    default:
+        return FIM_EXIT_IO;
+    }
+}

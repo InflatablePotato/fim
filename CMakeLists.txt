@@ -1,0 +1,37 @@
+cmake_minimum_required(VERSION 3.21)
+project(fim VERSION 0.1.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
+
+option(FIM_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (not on MSVC)" OFF)
+include(CTest)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+
+# Warnings and sanitizers, shared by every target including the tests.
+add_library(fim_options INTERFACE)
+if(MSVC)
+  target_compile_options(fim_options INTERFACE /W4 /WX /utf-8)
+else()
+  target_compile_options(fim_options INTERFACE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+  if(FIM_SANITIZE)
+    set(fim_sanitizers -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_compile_options(fim_options INTERFACE ${fim_sanitizers} -fno-omit-frame-pointer)
+    target_link_options(fim_options INTERFACE ${fim_sanitizers})
+  endif()
+endif()
+
+configure_file(src/version.h.in generated/version.h @ONLY)
+
+add_library(fim_core STATIC
+  src/core/status.c
+  src/crypto/digest.c
+)
+target_include_directories(fim_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto)
+
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

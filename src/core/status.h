@@ -1,0 +1,30 @@
+#ifndef FIM_CORE_STATUS_H
+#define FIM_CORE_STATUS_H
+
+/* Result of every function that can fail. FIM_OK is always zero. */
+typedef enum {
+    FIM_OK = 0,
+    FIM_ERR_USAGE,
+    FIM_ERR_NOT_FOUND,
+    FIM_ERR_PERMISSION,
+    FIM_ERR_IN_USE,
+    FIM_ERR_IS_SYMLINK,
+    FIM_ERR_SYMLINK_LOOP,
+    FIM_ERR_IS_DIRECTORY,
+    FIM_ERR_SPECIAL_FILE,
+    FIM_ERR_NAME_TOO_LONG,
+    FIM_ERR_NAME_ENCODING,
+    FIM_ERR_IO,
+    FIM_ERR_NO_MEMORY,
+    FIM_ERR_CRYPTO
+} fim_status;
+
+/* Process exit codes, spec section 7.3. Codes 1, 4 and 5 arrive with the commands that use them. */
+enum { FIM_EXIT_OK = 0, FIM_EXIT_USAGE = 2, FIM_EXIT_IO = 3 };
+
+/* Short description for users. Never NULL. */
+const char *fim_status_message(fim_status status);
+
+int fim_status_exit_code(fim_status status);
+
+#endif
