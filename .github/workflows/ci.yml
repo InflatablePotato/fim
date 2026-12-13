@@ -64,6 +64,14 @@ jobs:
         run: cmake --preset debug
       - name: Build
         run: cmake --build --preset debug
+      # Without this, a build that lost AddressSanitizer would pass like one that found no errors.
+      - name: Check that AddressSanitizer is linked (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          for program in build/debug/Debug/fim.exe build/debug/tests/Debug/*.exe; do
+            grep -a -o -m 1 "clang_rt\.asan[a-z_]*dynamic-[a-z0-9_]*\.dll" "$program" |
+              head -n 1 | sed "s|^|$program: |" | grep .
+          done
       - name: Test
         run: ctest --preset debug --output-on-failure
       - name: Show why tests were skipped
