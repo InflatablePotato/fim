@@ -1,4 +1,4 @@
-foreach(name args digest hash_file output path)
+foreach(name args digest exclude hash_file output path)
   add_executable(test_${name} unit/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE fim_core)
   if(MSVC)

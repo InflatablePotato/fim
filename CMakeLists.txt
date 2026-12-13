@@ -30,6 +30,7 @@ add_library(fim_core STATIC
   src/cli/args.c
   src/cli/commands.c
   src/cli/output.c
+  src/core/exclude.c
   src/core/hash_file.c
   src/core/path.c
   src/core/status.c
