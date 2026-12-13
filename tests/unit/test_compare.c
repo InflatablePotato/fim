@@ -157,7 +157,12 @@ static void test_table(void) {
     check(&denied, &denied, recorded, 3);
     check(&denied, &changing, recorded, 3);
     check(&denied, &offline, recorded, 3);
-    check(&denied, NULL, recorded, 3);
+    check(&denied, NULL, "DEL x: error in the baseline: permission denied\n", 3);
+    CHECK(totals.differences);
+    /* Listed, but gone when it was opened. A link that leads nowhere looks the same both times. */
+    const fim_entry vanished = FAILED(FIM_TYPE_UNKNOWN, FIM_ERR_NOT_FOUND);
+    check(&denied, &vanished, "ERR x: not found\n", 3);
+    check(&vanished, &vanished, "SKIP x: error in the baseline: not found\n", 3);
 
     check(&offline, &a, "NEW x: no baseline digest\n", 1);
     CHECK(content_was_read);
@@ -243,7 +248,7 @@ static void test_unseen_directories(void) {
                           {.path = "b", .entry = FILE_OK(hash_a)}};
     const char *below = "ERR a/c: inside a directory that was not checked\n"
                         "ERR a/c/d: inside a directory that was not checked\n"
-                        "SKIP a/e: error in the baseline: I/O error\n"
+                        "ERR a/e: inside a directory that was not checked\n"
                         "DEL b\n";
     char expected[512];
 

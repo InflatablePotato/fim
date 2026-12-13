@@ -10,7 +10,7 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Downloading a cloud placeholder | Windows | `--include-offline` must download and hash it. `test_cloud_placeholder` has no provider to deliver the content, so it checks only that FIM tries. |
 | `FILE_ATTRIBUTE_RECALL_ON_OPEN` | Windows | Programs cannot set it on a test file. The other two attributes are tested. If a followed link leads to such a file, FIM cannot recognise it. |
 | Names that are not valid Unicode | macOS | The filesystem does not allow them. |
-| Files on debugfs | Linux | Only root can open them, and the tests run as an ordinary user. `test_pseudo_filesystems` checks one if it can be read. proc, sysfs and cgroup are tested. |
+| Pseudo-filesystems | Linux | `test_pseudo_filesystems` checks one file on each that is mounted, readable and not empty, and prints which. Ordinary users cannot read debugfs, tracefs and bpf, so CI also runs it as root. pstore and configfs are usually empty. |
 | Failed write of a baseline | Windows | `test_failed_write_keeps_old_baseline` limits the size of files, which Windows cannot do. |
 | Filesystems that cannot rename without replacing | Linux, macOS | FIM then uses a hard link, or fails if there are none. The tests run only on filesystems that can. |
 | Placeholders and pseudo-files in a baseline | macOS | The system has neither. `unit.compare` checks every combination with made-up entries. |

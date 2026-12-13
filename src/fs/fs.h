@@ -82,8 +82,8 @@ typedef struct {
  * The object is looked up once to find its type and again to open it. If the opened object is not
  * the one that was classified, returns FIM_ERR_CHANGED. A cloud placeholder is not opened for
  * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE. A regular
- * file on a Linux pseudo-filesystem (proc, sysfs, debugfs, cgroup) is never read:
- * FIM_ERR_PSEUDO_FS.
+ * file on a Linux pseudo-filesystem (proc, sysfs, tracefs and others, spec section 5.2) is not
+ * opened either: FIM_ERR_PSEUDO_FS.
  *
  * On failure the node is not open and needs no fim_fs_close. If the object could be examined before
  * the failure, node->metadata describes it; otherwise its type is FIM_TYPE_UNKNOWN.
@@ -141,6 +141,9 @@ fim_status fim_output_open(const char *path, bool replace, fim_output **output);
 
 /* The open directory that will contain the file. */
 const fim_node *fim_output_directory(const fim_output *output);
+
+/* The name that the file will have in that directory. The caller frees *name. */
+fim_status fim_output_name(const fim_output *output, char **name);
 
 /*
  * Writes data to a temporary file, flushes it to the disk and gives it its name. If that fails, a

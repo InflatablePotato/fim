@@ -881,6 +881,11 @@ const fim_node *fim_output_directory(const fim_output *output) {
     return &output->directory;
 }
 
+fim_status fim_output_name(const fim_output *output, char **name) {
+    const wchar_t *start = output->path + output->name_offset;
+    return from_wide(start, wcslen(start), name);
+}
+
 static fim_status write_all(HANDLE handle, const unsigned char *data, size_t size) {
     while (size > 0) {
         DWORD request = size < (size_t)1 << 30 ? (DWORD)size : (DWORD)1 << 30;

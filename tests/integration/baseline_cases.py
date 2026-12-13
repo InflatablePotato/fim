@@ -316,7 +316,19 @@ class BaselineCases:
         self.allow_reading("root/denied")
         self.scan(["[NEW]  denied (no baseline digest)"], 1)
         os.remove(self.path("root/denied"))
-        self.scan(skipped, 3)  # never [DEL]
+        deleted = ["[DEL]  denied (error in the baseline: permission denied)"]
+        stdout = self.scan(deleted, 3)  # certainly gone, but nobody knows what it was
+        self.assertIn("\nResult: INCOMPLETE, DIFFERENCES FOUND (exit 3)\n", stdout)
+
+    def test_error_entry_in_unreadable_directory(self):
+        """Nobody can tell whether the file still exists."""
+        self.make_tree()
+        self.deny_reading("root/dir/file")
+        self.init(code=3, errors=["dir/file: permission denied"])
+        os.remove(self.path("root/dir/file"))
+        self.deny_reading("root/dir")
+        inside = "inside a directory that was not checked"
+        self.scan(["[ERR]  dir (permission denied)", f"[ERR]  dir/file ({inside})"], 3)
 
     def test_unreadable_at_scan(self):
         self.make_tree()
@@ -581,12 +593,86 @@ class BaselineCases:
         self.assertEqual((code, stderr), (3, "fim: root/dir-x: is not a directory\n"))
         self.assertEqual(self.files_here(), ["root"])
 
+    def check_output_inside(self, output, *args, patterns):
+        """The baseline and its signature are excluded, so that a scan does not report them."""
+        code, stdout, stderr = self.run_fim("init", "root", "-o", output, *args)
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.load(output)["options"]["exclude"], patterns)
+        shown = ", ".join(patterns).replace("\\", "\\\\")
+        self.assertIn(f"Exclusions:  {shown}\n", stdout)
+        self.assertNotIn(".fim", "".join(entry["path"] for entry in self.load(output)["files"]))
+        stdout = self.scan([], 0, baseline=output)
+        self.assertIn("\nExcluded by the baseline: 1\n", stdout)
+        self.write(output + ".sig", b"signature")
+        stdout = self.scan([], 0, baseline=output)
+        self.assertIn("\nExcluded by the baseline: 2\n", stdout)
+        os.remove(self.path(output + ".sig"))
+
     def test_output_inside_root(self):
         self.make_tree()
-        code, _, stderr = self.run_fim("init", "root", "-o", "root/base.fim")
-        self.assertRegex(stderr, r"\Afim: warning: the baseline is inside [^\n]*\n\Z")
-        self.assertEqual(code, 0)
-        self.scan(["[NEW]  base.fim"], 1, baseline="root/base.fim")
+        own = ["/base.fim", "/base.fim.sig"]
+        self.check_output_inside("root/base.fim", patterns=own)
+        self.check_output_inside("root/base.fim", "--force", patterns=own)
+        os.remove(self.path("root/base.fim"))
+        own = ["/dir/base.fim", "/dir/base.fim.sig"]
+        self.check_output_inside("root/dir/base.fim", "-e", "*.log", patterns=["*.log", *own])
+        # Only these exact paths are excluded.
+        self.write("root/base.fim", b"another file")
+        self.write("root/dir/base.fim.txt", b"another file")
+        new = ["[NEW]  base.fim", "[NEW]  dir/base.fim.txt"]
+        self.scan(new, 1, baseline="root/dir/base.fim")
+
+    def test_output_inside_root_is_found_by_location(self):
+        """What counts is where the file really is, not how its path is written."""
+        self.make_tree()
+        self.link_directory(self.path("root/dir"), "link")
+        own = ["/dir/base.fim", "/dir/base.fim.sig"]
+        self.check_output_inside("link/base.fim", patterns=own)
+        os.remove(self.path("root/dir/base.fim"))
+        self.check_output_inside("root/empty/../dir/base.fim", patterns=own)
+
+    def test_output_inside_root_replaces_other_case(self):
+        """Where case does not matter, "base.fim" replaces "BASE.fim", and the pattern must match."""
+        self.make_tree()
+        self.write("root/BASE.fim", b"old")
+        ignores_case = os.path.exists(self.path("root/base.fim"))
+        code, _, stderr = self.run_fim("init", "root", "-o", "root/base.fim", "--force")
+        self.assertEqual((code, stderr), (0, ""))
+        names = [entry["path"] for entry in self.load("root/base.fim")["files"]]
+        self.assertEqual("BASE.fim" in names, not ignores_case)
+        self.scan([], 0, baseline="root/base.fim")
+
+    def test_output_inside_root_with_pattern_characters(self):
+        self.make_tree()
+        self.mkdir("root/[x]")
+        own = ["/\\[x]/b\\[1].fim", "/\\[x]/b\\[1].fim.sig"]
+        self.check_output_inside("root/[x]/b[1].fim", patterns=own)
+        self.write("root/[x]/b1.fim", b"another file")
+        self.scan(["[NEW]  [x]/b1.fim"], 1, baseline="root/[x]/b[1].fim")
+
+    def test_output_next_to_root(self):
+        """"root-x" starts like "root", but is not inside it."""
+        self.make_tree()
+        self.mkdir("root-x")
+        code, _, stderr = self.run_fim("init", "root", "-o", "root-x/base.fim")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.load("root-x/base.fim")["options"]["exclude"], [])
+
+    @unittest.skipIf(WINDOWS, "a backslash separates names on Windows")
+    def test_output_next_to_root_with_backslash(self):
+        self.make_tree()
+        self.mkdir("root\\x")
+        code, _, stderr = self.run_fim("init", "root", "-o", "root\\x/base.fim")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.load("root\\x/base.fim")["options"]["exclude"], [])
+
+    @unittest.skipUnless(LINUX, "only Linux filesystems accept names that are not UTF-8")
+    def test_output_inside_root_with_invalid_utf8(self):
+        self.make_tree()
+        code, _, stderr = self.run_fim("init", "root", "-o", "root/b\udcff.fim")
+        self.assertIn("must have a path that is valid Unicode\n", stderr)
+        self.assertEqual(code, 3)
+        self.assertEqual(sorted(os.listdir(self.path("root"))), [".hidden", "dir", "dir-x", "empty"])
 
     # Untrusted baselines
 

@@ -155,11 +155,13 @@ static bool count_pattern_hits(fim_comparison *c, char *path, bool is_directory)
 
 static const char excluded_by_scan[] = "excluded by this scan";
 
-static fim_status report_recorded_error(fim_comparison *c, const fim_entry *old) {
+/* For an entry that was an error. Its content was never known, so the scan is not a full check. */
+static fim_status report_recorded_error(fim_comparison *c, const fim_entry *old,
+                                        fim_result result) {
     char detail[128];
     (void)snprintf(detail, sizeof detail, "error in the baseline: %s",
                    fim_status_message(old->error));
-    return report(c, FIM_RESULT_SKIPPED, NOT_CHECKED, old->path, detail);
+    return report(c, result, NOT_CHECKED, old->path, detail);
 }
 
 /* A baseline entry that the walk did not visit. */
@@ -176,12 +178,12 @@ static fim_status report_missing(fim_comparison *c, const fim_entry *old) {
     if (excluded) {
         return report(c, FIM_RESULT_SKIPPED, NOT_CHECKED, old->path, excluded_by_scan);
     }
-    if (old->status == FIM_ENTRY_ERROR) {
-        return report_recorded_error(c, old);
-    }
     if (unseen) {
         return report(c, FIM_RESULT_ERROR, NOT_CHECKED, old->path,
                       "inside a directory that was not checked");
+    }
+    if (old->status == FIM_ENTRY_ERROR) {
+        return report_recorded_error(c, old, FIM_RESULT_DELETED);
     }
     return report(c, FIM_RESULT_DELETED, CHECKED, old->path, NULL);
 }
@@ -317,7 +319,12 @@ static fim_status report_skipped(fim_comparison *c, const fim_entry *old, const 
 /* Classifies an object that is not excluded. old is NULL if it is not in the baseline. */
 static fim_status classify(fim_comparison *c, const fim_entry *old, const fim_entry *now) {
     if (old != NULL && old->status == FIM_ENTRY_ERROR && now->status != FIM_ENTRY_OK) {
-        return report_recorded_error(c, old);
+        /* It was listed but then not found, so whether it is gone is not certain. A followed link
+         * that leads nowhere is different: it was not found when the baseline was made either. */
+        bool vanished = now->status == FIM_ENTRY_ERROR && now->error == FIM_ERR_NOT_FOUND &&
+                        old->error != FIM_ERR_NOT_FOUND;
+        return vanished ? report_unreadable(c, old, now)
+                        : report_recorded_error(c, old, FIM_RESULT_SKIPPED);
     }
     if (now->status == FIM_ENTRY_ERROR) {
         return report_unreadable(c, old, now);
@@ -350,7 +357,7 @@ static fim_status next_excluded_by_baseline(fim_comparison *c, const fim_compare
         return FIM_OK;
     }
     if (old->status == FIM_ENTRY_ERROR) {
-        return report_recorded_error(c, old);
+        return report_recorded_error(c, old, FIM_RESULT_SKIPPED);
     }
     /* A pattern such as "cache/" covers a directory, but not the file that was there before. */
     if (object->type == FIM_TYPE_DIRECTORY && old->type != FIM_TYPE_DIRECTORY) {

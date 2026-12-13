@@ -1,5 +1,5 @@
 #ifdef __linux__
-#define _GNU_SOURCE /* renameat2 */
+#define _GNU_SOURCE /* renameat2 and O_PATH */
 #endif
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
@@ -151,9 +151,14 @@ static bool same_object(const struct stat *a, const struct stat *b) {
            (a->st_mode & S_IFMT) == (b->st_mode & S_IFMT);
 }
 
+#ifdef __linux__
+#define FIM_CONFIGFS_MAGIC 0x62656570 /* not in linux/magic.h */
+#endif
+
 /*
- * The kernel generates the content of these files when they are read, so a digest means nothing.
- * Asking about the open file, not a path, also covers followed links and mounts of single files.
+ * The kernel or the firmware generates the content of these files when they are read, so a digest
+ * means nothing. Reading some of them has side effects: trace_pipe in tracefs consumes the trace.
+ * Asking about an open file, not a path, also covers followed links and mounts of single files.
  */
 static fim_status check_filesystem(int fd) {
 #ifdef __linux__
@@ -171,6 +176,12 @@ static fim_status check_filesystem(int fd) {
     case DEBUGFS_MAGIC:
     case CGROUP_SUPER_MAGIC:
     case CGROUP2_SUPER_MAGIC:
+    case TRACEFS_MAGIC:
+    case SECURITYFS_MAGIC:
+    case FIM_CONFIGFS_MAGIC:
+    case BPF_FS_MAGIC:
+    case PSTOREFS_MAGIC:
+    case EFIVARFS_MAGIC:
         return FIM_ERR_PSEUDO_FS;
     default:
         return FIM_OK;
@@ -178,6 +189,31 @@ static fim_status check_filesystem(int fd) {
 #else
     (void)fd;
     return FIM_OK;
+#endif
+}
+
+/*
+ * Checks a file before it is opened, because on these filesystems opening can fail (bpf) or have an
+ * effect of its own. O_PATH finds the file without opening it. A failure here is left for the real
+ * open to report; that also checks again, in case the file is replaced in between.
+ */
+static bool is_pseudo_file(int dir, const char *name, bool follow_symlinks) {
+#ifdef __linux__
+    int fd;
+    do {
+        fd = openat(dir, name, O_PATH | O_CLOEXEC | (follow_symlinks ? 0 : O_NOFOLLOW));
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return false;
+    }
+    bool is_pseudo = check_filesystem(fd) == FIM_ERR_PSEUDO_FS;
+    (void)close(fd); /* only a reference, so nothing can be lost */
+    return is_pseudo;
+#else
+    (void)dir;
+    (void)name;
+    (void)follow_symlinks;
+    return false;
 #endif
 }
 
@@ -199,6 +235,10 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
     }
     if (node->metadata.type != FIM_TYPE_REGULAR && node->metadata.type != FIM_TYPE_DIRECTORY) {
         return FIM_OK;
+    }
+
+    if (node->metadata.type == FIM_TYPE_REGULAR && is_pseudo_file(dir, name, node->followed_link)) {
+        return FIM_ERR_PSEUDO_FS;
     }
 
     /* If a FIFO or terminal takes the file's place now, O_NONBLOCK and O_NOCTTY make opening it
@@ -506,6 +546,11 @@ fim_status fim_output_open(const char *path, bool replace, fim_output **output) 
 
 const fim_node *fim_output_directory(const fim_output *output) {
     return &output->directory;
+}
+
+fim_status fim_output_name(const fim_output *output, char **name) {
+    *name = strdup(output->name);
+    return *name == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
 }
 
 static fim_status write_all(int fd, const unsigned char *data, size_t size) {

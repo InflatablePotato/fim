@@ -25,6 +25,12 @@ typedef struct fim_exclude fim_exclude;
 fim_status fim_exclude_check(const char *pattern);
 
 /*
+ * Makes the pattern that matches exactly one path, relative to the root with "/" separators. The
+ * caller frees *pattern.
+ */
+fim_status fim_exclude_literal(const char *path, char **pattern);
+
+/*
  * Compiles patterns, which are copied. ignore_case folds ASCII letters only, so that results do
  * not depend on the locale. On success the caller frees *exclude with fim_exclude_free.
  */

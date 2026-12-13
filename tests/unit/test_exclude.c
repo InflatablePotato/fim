@@ -156,7 +156,26 @@ static void test_list(void) {
     CHECK(!fim_exclude_matches(NULL, "a", false));
 }
 
+static void test_literal(void) {
+    const char *paths[] = {"a", "dir/a b", "*?[a-z]\\!", "**/x", "!a", "[", "\xC3\xA9]"};
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        char *pattern;
+        CHECK(fim_exclude_literal(paths[i], &pattern) == FIM_OK);
+        CHECK(fim_exclude_check(pattern) == FIM_OK);
+        CHECK(matches(pattern, paths[i], false, false));
+        CHECK(!matches(pattern, "b", false, false));
+        CHECK(!matches(pattern, "sub/a", false, false));
+        free(pattern);
+    }
+    char *pattern;
+    CHECK(fim_exclude_literal("a/*", &pattern) == FIM_OK);
+    CHECK_STR(pattern, "/a/\\*");
+    CHECK(!matches(pattern, "a/b", false, false));
+    free(pattern);
+}
+
 int main(void) {
+    test_literal();
     test_table();
     test_directories();
     test_ignore_case();

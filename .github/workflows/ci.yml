@@ -79,6 +79,31 @@ jobs:
         env:
           FIM: ${{ matrix.fim }}
 
+      # Only root can mount a pseudo-file among ordinary files, or read some of these filesystems.
+      - name: Check a baseline with every kind of entry (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          fim="$PWD/build/debug/fim"
+          sudo python3 tests/integration/test_cli.py --fim "$fim" \
+            --probe "$PWD/build/debug/tests/walk_probe" test_pseudo_filesystems
+          cd "$RUNNER_TEMP"
+          mkdir -p sample/docs
+          echo "hello" > sample/docs/readme.txt
+          ln -s docs/readme.txt sample/link
+          echo "secret" > sample/private.key
+          chmod 000 sample/private.key
+          touch sample/version
+          sudo mount --bind /proc/version sample/version
+          code=0
+          "$fim" init sample --output sample/baseline.fim || code=$?
+          test "$code" -eq 3 # because of private.key
+          cat sample/baseline.fim
+          code=0
+          "$fim" scan --baseline sample/baseline.fim || code=$?
+          test "$code" -eq 3
+          "$fim" info sample/baseline.fim
+          sudo umount sample/version
+
   fuzz:
     name: Fuzz the baseline parser
     runs-on: ubuntu-24.04

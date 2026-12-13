@@ -49,8 +49,9 @@ Digest:    sha256:9f2c6b1e4d...
 - A file that changes while it is being hashed is hashed once more. If it changes again, it gets no
   digest and is reported as `[CHG]`. Changes to its permissions, name or number of hard links also
   count.
-- On Linux, files on proc, sysfs, debugfs and cgroup are not read. They are reported as `[SKIP]`,
-  "pseudo-filesystem".
+- On Linux, files on proc, sysfs, debugfs, tracefs, cgroup, securityfs, configfs, bpf, pstore and
+  efivarfs are not read, because the kernel or firmware provides their content and reading some of
+  them has side effects. They are reported as `[SKIP]`, "pseudo-filesystem".
 - On Windows, a file whose content is only in cloud storage, such as OneDrive, is not downloaded. It
   is reported as `[SKIP]`. Inside a directory this does not affect the exit code.
 - In names, control characters and bytes that are not valid UTF-8 are printed as `\xNN`, and a
@@ -89,8 +90,9 @@ Result: DIFFERENCES FOUND (exit 1)
 ```
 
 `fim init` takes the same options as `fim hash`, `--output` (required) and `--force`, which replaces an
-existing file. The baseline is written completely or not at all, even if you press Ctrl-C. Keep it
-outside the directory that it describes; otherwise scans report it as new.
+existing file. The baseline is written completely or not at all, even if you press Ctrl-C. If it is
+inside the directory that it describes, `fim init` excludes it and its future signature
+(`<baseline>.sig`), and lists both under "Exclusions".
 
 `fim scan` uses the options recorded in the baseline. It accepts these:
 
@@ -107,7 +109,7 @@ outside the directory that it describes; otherwise scans report it as new.
 | `[MOD]` | The content, the type or the text of a link is different |
 | `[META]` | Only metadata is different; the fields are listed |
 | `[NEW]` | Not in the baseline. With "no baseline digest": the file can be read now, but could not be when the baseline was made, so its content has never been verified |
-| `[DEL]` | In the baseline, and certainly gone |
+| `[DEL]` | In the baseline, and certainly gone. If it was an error in the baseline, that is shown too, and the scan exits 3 |
 | `[CHG]` | Changed while being hashed, twice |
 | `[ERR]` | Cannot be read now, or is inside a directory that cannot be |
 | `[SKIP]` | Not compared: excluded by this scan, a cloud placeholder, on a pseudo-filesystem, or an error in the baseline that still cannot be read |
@@ -146,7 +148,7 @@ supported, and malformed patterns are rejected. Quote patterns so that the shell
 | 4 | The baseline cannot be read or is not valid |
 
 A scan exits 3 if a file with a baseline digest could not be compared, if an error in the baseline still
-cannot be read, or if an `--exclude` given to the scan matched anything. What the baseline itself
+cannot be read or is gone, or if an `--exclude` given to the scan matched anything. What the baseline itself
 excludes, and placeholders and pseudo-files that were already skipped when it was made, do not count.
 
 ### Current limitations
@@ -180,8 +182,8 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 ```
 
-The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer, except with MSVC. Use
-`release` for an optimised build.
+The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer. MSVC has only the first,
+and needs the "C++ AddressSanitizer" component of Visual Studio. Use `release` for an optimised build.
 
 The baseline parser also has a libFuzzer target, which needs Clang:
 

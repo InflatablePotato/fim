@@ -67,8 +67,82 @@ static fim_status copy_host_name(char **host) {
     return status;
 }
 
+/*
+ * Finds the path of a directory relative to the root, with "/" separators. Both are absolute paths
+ * of open handles; directory is changed. Returns NULL if it is not the root or below it.
+ */
+static const char *path_inside(char *directory, const char *root) {
+    bool windows = fim_fs_platform() == FIM_PLATFORM_WINDOWS;
+    size_t length = strlen(root);
+    if (strncmp(directory, root, length) != 0) {
+        return NULL;
+    }
+    char *rest = directory + length;
+    for (char *c = rest; windows && *c != '\0'; c++) {
+        *c = *c == '\\' ? '/' : *c;
+    }
+    char last = length > 0 ? root[length - 1] : '\0';
+    if (*rest == '\0' || last == '/' || (windows && last == '\\')) {
+        return rest; /* the root itself, or inside a root such as "/" that ends in a separator */
+    }
+    return *rest == '/' ? rest + 1 : NULL;
+}
+
+/* The baseline and the signature that "fim sign" will put next to it. */
+enum { OWN_FILE_COUNT = 2 };
+
+/*
+ * If the output is inside the root, adds patterns for the files that FIM itself writes there, or
+ * every scan would report them. They are recorded like any other, so nothing is hidden silently.
+ * options->exclude has room for them. Returns FIM_ERR_INVALID_PATH if they cannot be stored.
+ */
+static fim_status exclude_own_files(const fim_output *output, const char *root,
+                                    fim_baseline_options *options) {
+    static const char *const suffixes[OWN_FILE_COUNT] = {"", ".sig"};
+    char *directory;
+    fim_status status = fim_fs_handle_path(fim_output_directory(output), &directory);
+    if (status != FIM_OK) {
+        return status;
+    }
+    if (directory == NULL) { /* whether it is inside cannot be decided */
+        return FIM_ERR_IO;
+    }
+    const char *inside = path_inside(directory, root);
+    char *name = NULL;
+    char *path = NULL;
+    char *pattern = NULL;
+    if (inside != NULL) {
+        status = fim_output_name(output, &name);
+        if (status == FIM_OK) {
+            status = fim_path_join(inside, name, &path);
+        }
+        if (status == FIM_OK) {
+            status = fim_exclude_literal(path, &pattern);
+        }
+        if (status == FIM_OK && !fim_path_is_text(pattern)) {
+            status = FIM_ERR_INVALID_PATH;
+        }
+        for (size_t i = 0; status == FIM_OK && i < OWN_FILE_COUNT; i++) {
+            size_t size = strlen(pattern) + strlen(suffixes[i]) + 1;
+            char *own = malloc(size);
+            if (own == NULL) {
+                status = FIM_ERR_NO_MEMORY;
+            } else {
+                (void)snprintf(own, size, "%s%s", pattern, suffixes[i]);
+                options->exclude[options->exclude_count++] = own;
+            }
+        }
+    }
+    free(pattern);
+    free(path);
+    free(name);
+    free(directory);
+    return status;
+}
+
 /* Fills in everything but the entries. */
-static fim_status make_header(const fim_args *args, const char *root, fim_baseline *baseline) {
+static fim_status make_header(const fim_args *args, const char *root, const fim_output *output,
+                              fim_baseline *baseline) {
     char id[FIM_UUID_TEXT_SIZE];
     char created[FIM_TIME_TEXT_SIZE];
     fim_status status = fim_random_uuid(id);
@@ -99,8 +173,8 @@ static fim_status make_header(const fim_args *args, const char *root, fim_baseli
     options->cross_mounts = args->cross_mounts;
     options->include_offline = args->include_offline;
     options->max_depth = args->max_depth;
-    if (status == FIM_OK && args->exclude_count > 0) {
-        options->exclude = calloc(args->exclude_count, sizeof *options->exclude);
+    if (status == FIM_OK) {
+        options->exclude = calloc(args->exclude_count + OWN_FILE_COUNT, sizeof *options->exclude);
         status = options->exclude == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
     }
     for (size_t i = 0; status == FIM_OK && i < args->exclude_count; i++) {
@@ -109,29 +183,7 @@ static fim_status make_header(const fim_args *args, const char *root, fim_baseli
             options->exclude_count++;
         }
     }
-    return status;
-}
-
-/* Tells whether a directory is the root or below it. Both are absolute paths of open handles. */
-static bool is_inside(const char *directory, const char *root) {
-    size_t length = strlen(root);
-    if (strncmp(directory, root, length) != 0) {
-        return false;
-    }
-    char next = directory[length];
-    char last = length > 0 ? root[length - 1] : '\0';
-    return next == '\0' || next == '/' || next == '\\' || last == '/' || last == '\\';
-}
-
-static fim_status warn_if_inside(const fim_output *output, const char *root) {
-    char *directory;
-    fim_status status = fim_fs_handle_path(fim_output_directory(output), &directory);
-    if (status == FIM_OK && directory != NULL && is_inside(directory, root)) {
-        fim_print_message(NULL, "warning: the baseline is inside the directory that it describes, "
-                                "so scans will report it; keep it elsewhere or exclude it");
-    }
-    free(directory);
-    return status;
+    return status == FIM_OK ? exclude_own_files(output, root, options) : status;
 }
 
 static fim_status write_baseline(const fim_baseline *baseline, fim_output *output) {
@@ -164,13 +216,23 @@ static fim_status print_summary(const fim_args *args, const fim_baseline *baseli
 
 /* Everything after the root and the output have been opened. */
 static int create_baseline(const fim_args *args, const fim_node *root, const char *absolute,
-                           const fim_walk_options *options, fim_output *output) {
+                           fim_walk_options *options, fim_output *output) {
     fim_baseline baseline = {0};
+    fim_exclude *exclude = NULL;
     init_run run = {.baseline = &baseline, .options = options};
-    const char *subject = NULL; /* what an error is about */
-    fim_status status = warn_if_inside(output, absolute);
+    const char *subject = args->output; /* what an error is about */
+    fim_status status = make_header(args, absolute, output, &baseline);
+    if (status == FIM_ERR_INVALID_PATH) {
+        fim_print_message(subject, "a baseline inside the directory that it describes must have a "
+                                   "path that is valid Unicode");
+        run.reported = true;
+    }
     if (status == FIM_OK) {
-        status = make_header(args, absolute, &baseline);
+        /* The patterns as recorded, so that init and scan cannot differ. */
+        status = fim_exclude_new((const char *const *)baseline.options.exclude,
+                                 baseline.options.exclude_count, baseline.options.exclude_icase,
+                                 &exclude);
+        options->exclude = exclude;
     }
     if (status == FIM_OK) {
         (void)puts("Creating baseline...");
@@ -197,6 +259,8 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
         status = print_summary(args, &baseline);
     }
     uint64_t errors = baseline.counts.errors;
+    options->exclude = NULL;
+    fim_exclude_free(exclude);
     fim_baseline_free(&baseline);
     if (status != FIM_OK) {
         if (!run.reported) {
@@ -222,7 +286,6 @@ int fim_run_init(const fim_args *args) {
         return fim_status_exit_code(status);
     }
 
-    fim_exclude *exclude = NULL;
     fim_walk_options options = {.open = {.follow_symlinks = args->follow_symlinks,
                                          .include_offline = args->include_offline,
                                          .read_owner = true},
@@ -233,11 +296,6 @@ int fim_run_init(const fim_args *args) {
     int exit_code = FIM_EXIT_OK;
     status = fim_open_root(args->files[0], &options.open, &root, &absolute);
     bool opened = status == FIM_OK;
-    if (status == FIM_OK) {
-        status = fim_exclude_new(args->excludes, args->exclude_count, args->exclude_ignore_case,
-                                 &exclude);
-        options.exclude = exclude;
-    }
     if (status != FIM_OK) {
         fim_print_message(args->files[0], fim_status_message(status));
         exit_code = fim_status_exit_code(status);
@@ -254,7 +312,6 @@ int fim_run_init(const fim_args *args) {
     if (opened) {
         (void)fim_fs_close(&root); /* only read from, so nothing can be lost */
     }
-    fim_exclude_free(exclude);
     free(absolute);
     fim_output_close(output);
     return exit_code;

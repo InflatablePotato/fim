@@ -169,7 +169,7 @@ Requirements:
 - Every file that could not be read is recorded with `status: error` and its reason, so later scans never treat it as deleted.
 - A file that FIM skips by design (a cloud placeholder or a file on a pseudo-filesystem) is recorded with `status: skipped` and its reason. Excluded paths are not recorded; only the patterns are.
 - The header marks the scan as complete only when there were zero errors.
-- `--output` is required. If the baseline is inside the scanned directory, FIM warns that later scans will report it; there is no hidden exception for it.
+- `--output` is required. If it is inside the scanned directory, FIM excludes the baseline and its future signature (`<output>.sig`), so that later scans do not report them. These two patterns name the exact paths, are recorded in `options.exclude` after those of the user, and are listed like any other exclusion (section 4.6). Whatever is at these two paths later is therefore not checked. Where the output really is decides this, not how its path is written.
 - The baseline lists sensitive paths, so on POSIX only its owner can read it. On Windows it inherits the permissions of its directory.
 - Entries are sorted by normalised path for deterministic output and linear-time comparison.
 
@@ -183,13 +183,13 @@ Requirements:
 | `[MOD]` | Modified | Content hash, type of object or text of a link differs |
 | `[META]` | Metadata changed | Content matches; permissions, owner, hard-link count, timestamps or the destination of a followed link differ |
 | `[NEW]` | Created | Path not in the baseline; or, shown as "no baseline digest", a file that can be read now but was an error or skipped when the baseline was made, so its content was never verified |
-| `[DEL]` | Deleted | Path in the baseline, confirmed absent |
+| `[DEL]` | Deleted | Path in the baseline, confirmed absent; also one that was an error in the baseline |
 | `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
 | `[CHG]` | Changed during scan | File changed, or on Windows could have changed, while it was being hashed |
 | `[ERR]` | Error | Could not be read now; cannot be compared |
 | `[SKIP]` | Excluded or unverifiable | Excluded by a rule, an error in the baseline that still cannot be read, a cloud placeholder that is not downloaded, or a file on a pseudo-filesystem |
 
-A path is `[DEL]` only if its absence is confirmed. If a parent directory cannot be read or is not entered, everything the baseline has below it is `[ERR]`. A file that was recorded as an error and is now absent stays `[SKIP]`; one that was skipped by design and is now absent is `[DEL]`.
+A path is `[DEL]` only if its absence is confirmed. If a parent directory cannot be read or is not entered, everything the baseline has below it is `[ERR]`. This also holds for entries that were an error or skipped when the baseline was made. If an entry that was an error is `[DEL]`, the recorded error is shown too, and the scan still exits 3, because nobody knows what the file contained.
 
 The modification time, size and link count of a directory are recorded but not compared, because they change whenever something is added to it. The scanned root itself has no entry.
 
@@ -302,7 +302,7 @@ Hashing and signing are different operations: a hash identifies content; a signa
 - Windows traversal opens each entry relative to its open parent directory with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, the equivalent of `openat` with `O_NOFOLLOW`. The Win32 function `CreateFileW` accepts only paths, and `FILE_FLAG_OPEN_REPARSE_POINT` protects only the last part of a path, so a parent directory swapped for a junction mid-scan could redirect FIM. An open relative to a handle looks up no parent again.
 - On Windows, symbolic links, junctions and other name-surrogate reparse points are recorded as links. Any other reparse point, such as a deduplicated file, is a per-file error, because its content cannot be read reliably.
 - Cloud-storage files are ordinary files, but one whose content is not stored locally (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN` or `FILE_ATTRIBUTE_OFFLINE`) is not read, because that would download it. FIM reports `[SKIP]` with "cloud placeholder, not downloaded". `--include-offline` reads such files anyway.
-- On Linux, files on proc, sysfs, debugfs and cgroup (v1 and v2) are not read: the kernel generates their content, so a digest means nothing. FIM detects them with `fstatfs` on the open file and reports `[SKIP]` with "pseudo-filesystem".
+- On Linux, files on proc, sysfs, debugfs, tracefs, cgroup (v1 and v2), securityfs, configfs, bpf, pstore and efivarfs are not read: the kernel or the firmware provides their content, so a digest says nothing about files on a disk. **Reading some of them also has side effects**: for example, reading `trace_pipe` in tracefs removes the trace data that it returns, so FIM would change the system that it inspects. FIM therefore finds the filesystem with `fstatfs` on an `O_PATH` handle, before it opens the file, and checks again after opening. It reports `[SKIP]` with "pseudo-filesystem", even for a file that it could not have opened.
 - When a link is followed, the target shown is the path of the open content handle (`/proc/self/fd`, `F_GETPATH`, `GetFinalPathNameByHandleW`), never the text of the link, so it always names the file that was hashed.
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
@@ -555,6 +555,8 @@ A scan exits 0 only if every path was compared successfully, apart from those th
 | --- | --- | --- |
 | Has a baseline digest, but is an error, a placeholder, on a pseudo-filesystem or changing now | `[ERR]`, `[SKIP]` or `[CHG]` | 3 |
 | Was an error in the baseline and still cannot be read | `[SKIP]` | 3 |
+| Was an error in the baseline and is confirmed absent | `[DEL]` | 3 |
+| In the baseline, absent, but its absence cannot be confirmed | `[ERR]` | 3 |
 | Was skipped in the baseline and still is | `[SKIP]` | No effect |
 | Was an error or skipped in the baseline and can be read now | `[NEW]`, "no baseline digest" | 1 |
 | Matches an exclusion of the baseline | Counted only | No effect |
@@ -576,7 +578,7 @@ FIM is C17 built with CMake, using OpenSSL 3 for all cryptography and one vendor
 | Build | CMake + CMakePresets | One build system; no separate Makefile |
 | Tests | CTest | Unit and integration suites |
 | Fuzzing | libFuzzer (Clang), AFL++ | Targets for baseline, signature and checksum-file parsers |
-| Memory checks | ASan, UBSan, Valgrind | ASan and UBSan in every CI run |
+| Memory checks | ASan, UBSan, Valgrind | ASan and UBSan in every CI run; only ASan with MSVC, which has no UBSan |
 | Static analysis | clang-tidy, compiler warnings as errors | `-Wall -Wextra -Wconversion`, `/W4` on MSVC |
 | Formatting | clang-format | Enforced in CI |
 | Compilers | GCC, Clang, MSVC | All three in CI from Milestone 1 |
@@ -649,7 +651,7 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a safe recursive hashing tool.
 3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; `--max-depth`; retry a file once before reporting `[CHG]`; fuzz targets for the baseline parser running in CI.
    - Deliverable: a working integrity checker.
-4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256; warnings about paths that differ only in Unicode normalisation or letter case (section 6.1), using a small vendored library such as utf8proc (MIT) instead of hand-generated tables.
+4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256; warnings about paths that differ only in Unicode normalisation or letter case (section 6.1), using a small vendored library such as utf8proc (MIT) instead of hand-generated tables; progress display, `--quiet`, `--verbose` and `--no-color` (section 7.2).
    - Deliverable: a complete command-line utility.
 5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Linux file capabilities; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
    - Deliverable: a security-hardened application.
@@ -673,7 +675,10 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
 | Empty file | Valid digest (`sha256:e3b0c442...`) |
 | File larger than 4 GiB | Correct streaming digest |
-| File unreadable at baseline time, and still or absent now | Error entry; later scan shows `[SKIP]`, not `[DEL]`, exit 3 |
+| File unreadable at baseline time and now | Error entry; later scan shows `[SKIP]`, exit 3 |
+| File unreadable at baseline time, confirmed absent now | `[DEL]` with the recorded error, exit 3 |
+| File unreadable at baseline time, its directory unreadable now | `[ERR]`, exit 3 |
+| Baseline written inside the scanned directory | It and its `.sig` are excluded; next scan exits 0 |
 | File unreadable or a placeholder at baseline time, readable now | `[NEW]`, "no baseline digest", exit 1 |
 | Placeholder at baseline time and now | `[SKIP]`, exit 0 |
 | Path matches a scan-time `--exclude` | `[SKIP]`, exit 3 |

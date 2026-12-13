@@ -749,11 +749,25 @@ class CliTest(BaselineCases, unittest.TestCase):
     def test_pseudo_filesystems(self):
         self.mkdir("root")
         names = ["/proc/version", "/sys/kernel/uevent_seqnum"]
-        names += [
-            name
-            for name in ["/sys/fs/cgroup/cgroup.controllers", "/sys/kernel/debug/sleep_time"]
-            if os.access(name, os.R_OK)
-        ]
+        # Which of the others exist depends on the system, and some are open only to root.
+        kinds = {"cgroup", "cgroup2", "debugfs", "tracefs", "securityfs", "configfs", "bpf"}
+        kinds |= {"pstore", "efivarfs"}
+        found = set()
+        with open("/proc/mounts", encoding="utf-8") as file:
+            mounts = [line.split()[1:3] for line in file]
+        for directory, kind in mounts:
+            if kind not in kinds or kind in found or not os.access(directory, os.R_OK | os.X_OK):
+                continue
+            paths = (os.path.join(directory, name) for name in sorted(os.listdir(directory)))
+            files = (p for p in paths if os.path.isfile(p) and not os.path.islink(p))
+            name = next(files, None)
+            if name is not None:
+                found.add(kind)
+                names.append(name)
+        print("checked proc, sysfs,", ", ".join(sorted(found)), file=sys.stderr)
+        # The type of filesystem decides, even if the file itself cannot be opened.
+        if not os.access("/proc/1/environ", os.R_OK):
+            names.append("/proc/1/environ")
         for name in names:
             with self.subTest(name=name):
                 self.check_tree([name], [], [f"[SKIP] {name}: pseudo-filesystem"])
