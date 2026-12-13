@@ -166,10 +166,10 @@ Requirements:
 - An existing file is never overwritten without `--force`.
 - Output is written to a temporary file in the same directory, flushed, then atomically renamed into place. An interrupted run leaves no partial baseline.
 - Each baseline records its format version, FIM version, algorithm, root path, platform, exclusions, unique ID and creation time.
-- Every file that could not be read is recorded with `status: error` and its reason, so later scans never treat it as deleted.
+- Every object that could not be read is recorded with `status: error`, its reason and all metadata that FIM could obtain without reading the content. Later scans compare that metadata.
 - A file that FIM skips by design (a cloud placeholder or a file on a pseudo-filesystem) is recorded with `status: skipped` and its reason. Excluded paths are not recorded; only the patterns are.
 - The header marks the scan as complete only when there were zero errors.
-- `--output` is required. If it is inside the scanned directory, FIM excludes the baseline and its future signature (`<output>.sig`), so that later scans do not report them. These two patterns name the exact paths, are recorded in `options.exclude` after those of the user, and are listed like any other exclusion (section 4.6). Whatever is at these two paths later is therefore not checked. Where the output really is decides this, not how its path is written.
+- `--output` is required. If it is inside the scanned directory, FIM excludes the baseline and its future signature (`<output>.sig`), so that later scans do not report them. Their exact paths are recorded in `options.exclude_files` and listed with the other exclusions. They are excluded **only while they are regular files**: a directory, a link, also one that is followed, or anything else at these paths is scanned normally, so nothing can be hidden there. The content of a regular file there is not checked. Where the output really is decides this, not how its path is written.
 - The baseline lists sensitive paths, so on POSIX only its owner can read it. On Windows it inherits the permissions of its directory.
 - Entries are sorted by normalised path for deterministic output and linear-time comparison.
 
@@ -190,6 +190,8 @@ Requirements:
 | `[SKIP]` | Excluded or unverifiable | Excluded by a rule, an error in the baseline that still cannot be read, a cloud placeholder that is not downloaded, or a file on a pseudo-filesystem |
 
 A path is `[DEL]` only if its absence is confirmed. If a parent directory cannot be read or is not entered, everything the baseline has below it is `[ERR]`. This also holds for entries that were an error or skipped when the baseline was made. If an entry that was an error is `[DEL]`, the recorded error is shown too, and the scan still exits 3, because nobody knows what the file contained.
+
+For an entry that was an error, the metadata is compared, including the size. A field that could not be obtained on one side is not a difference. If the object still cannot be read, a difference makes it `[META]`, with the fields and the recorded error, instead of `[SKIP]`; the exit code is still 3. If it can be read now, it is `[NEW]`, "no baseline digest", with the fields that changed. If its type is different, it is `[MOD]`.
 
 The modification time, size and link count of a directory are recorded but not compared, because they change whenever something is added to it. The scanned root itself has no entry.
 
@@ -263,7 +265,7 @@ Exclusion patterns use gitignore-style semantics:
 - Matching is case-sensitive by default; `--exclude-icase` ignores the case of ASCII letters.
 - Hidden files are included unless excluded explicitly.
 
-Exclusions are stored in the baseline and reapplied by every scan. `scan --exclude` adds patterns for one scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. If such a pattern matches any path, whether in the baseline or new, the scan exits 3, because its result is incomplete. The summary lists each of these patterns with the number of paths it hid, separately from the exclusions of the baseline. An excluded directory is not entered, so new files inside it are not counted. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
+Exclusions are stored in the baseline and reapplied by every scan. `options.exclude_files` holds the two paths that `init` excludes by itself (section 4.2); these are exact paths, not patterns, and apply only to regular files. `scan --exclude` adds patterns for one scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. If such a pattern matches any path, whether in the baseline or new, the scan exits 3, because its result is incomplete. The summary lists each of these patterns with the number of paths it hid, separately from the exclusions of the baseline. An excluded directory is not entered, so new files inside it are not counted. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
 
 ## 5. Security architecture
 
@@ -343,6 +345,8 @@ Content is always authoritative; metadata adds context. Each platform records wh
 | Hidden / system / read-only attributes | No | No | Yes |
 | Alternate data streams | No | No | Listed and hashed, Milestone 5 |
 
+The format already defines the fields for the two Milestone 5 rows (section 6.3).
+
 Modification times are recorded but never used to skip hashing. They are trivial to forge.
 
 ### 5.5 Reports and audit logging
@@ -378,20 +382,32 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 | `algorithm` | string | `sha256`, `sha512` or `sha3-256` |
 | `options` | object | Every setting that affects results; see below |
 | `scan_complete` | boolean | `true` only when no entry has `status: error` |
-| `counts` | object | Number of `ok` entries per type, of `error` entries, and of `skipped` entries per reason. A type without entries can be left out |
+| `counts` | object | Number of entries by type and by status; see below |
 
-`options` always has these six fields. `scan` reuses all of them.
+`options` always has these seven fields. `scan` reuses all of them.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `exclude` | array of strings | Exclusion patterns |
+| `exclude` | array of strings | Exclusion patterns given by the user |
+| `exclude_files` | array of strings | Exact paths relative to the root, excluded only where they are regular files. `init` writes the baseline and its `.sig` here if they are inside the root; otherwise the list is empty. `exclude_icase` does not apply |
 | `exclude_icase` | boolean | Patterns ignore the case of ASCII letters |
 | `follow_symlinks` | boolean | Links were followed |
 | `cross_mounts` | boolean | Other filesystems were entered |
 | `include_offline` | boolean | Cloud placeholders were read |
 | `max_depth` | integer or null | Depth limit, at least 1; `null` is unlimited |
 
-The root and the patterns must be valid Unicode; `init` refuses others.
+The root, the patterns and the paths in `exclude_files` must be valid Unicode; `init` refuses others.
+
+`counts` has two objects. Both cover every entry, so the numbers in each add up to the number of entries. All fields are always present, also if they are 0.
+
+| Field | Meaning |
+| --- | --- |
+| `types.regular`, `types.directory`, `types.symlink` | Entries of this type, whatever their status |
+| `types.other` | Entries of any other type, including `unknown` |
+| `status.ok`, `status.error` | Entries with this status |
+| `status.skipped.cloud_placeholder`, `status.skipped.pseudo_filesystem` | Skipped entries with this reason |
+
+A baseline whose `counts` or `scan_complete` does not match its entries is rejected (exit 4).
 
 ### 6.3 Entry fields
 
@@ -399,13 +415,27 @@ Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear
 
 - `type`: `regular`, `directory`, `symlink`, `fifo`, `socket`, `char_device`, `block_device` or `other`. An error entry can also have `unknown`, if the object could not be examined.
 - `status`: `ok`, `error` or `skipped`.
-- `error`, only in error entries: `EACCES`, `ENOENT`, `EBUSY`, `ELOOP`, `EMFILE`, `ENAMETOOLONG`, `EILSEQ` or `EIO`, with the same names on every platform; or `CHANGED`, `IN_USE`, `DIRECTORY_LOOP` or `UNSUPPORTED_REPARSE`. These entries have no other fields.
+- `error`, only in error entries: `EACCES`, `ENOENT`, `EBUSY`, `ELOOP`, `EMFILE`, `ENAMETOOLONG`, `EILSEQ` or `EIO`, with the same names on every platform; or `CHANGED`, `IN_USE`, `DIRECTORY_LOOP` or `UNSUPPORTED_REPARSE`. These entries also have every metadata field that FIM obtained without reading the content: `size`, `mtime_ns`, `mode`, `uid`, `gid`, `nlink`, `owner_sid`, `win_attrs` and, from Milestone 5, `xattr`. They never have `hash`, `link_target` or `streams`. An entry of type `unknown` has no metadata.
 - `reason`, only in skipped entries: `cloud_placeholder` or `pseudo_filesystem`. These entries can have `size` and `mtime_ns`, for information only, and never a hash.
 - `hash`: algorithm-prefixed digest, e.g. `sha256:9f2c...`. Present exactly in `ok` entries of type `regular`.
 - `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`. A time that does not fit in 64 bits is left out.
 - `link_target` for symbolic links and reparse points, or `link_target_b64` if it is not valid Unicode. If the link was followed, the entry describes its destination, and this is the resolved path.
 - `win_attrs` on Windows: those of `readonly`, `hidden` and `system` that are set, in this order.
-- `xattr` and `streams` when those features are enabled.
+- `xattr`, optional, only on Linux: an object with the extended attributes that FIM records. The only one that is defined is `security.capability`, the file capabilities, as the base64 of the raw value that the kernel stores (revision 1, 2 or 3). Allowed in `ok` and `error` entries.
+- `streams`, optional, only on Windows: an array of the alternate data streams of a file or directory, sorted by name in strictly ascending order of its bytes. Allowed only in `ok` entries; if a stream cannot be read, the entry is an error. Each stream has exactly:
+  - `name`: the name without the `:` before and the `:$DATA` after it, at most 255 UTF-16 units; or `name_b64` if it is not valid Unicode, like `path_b64`.
+  - `size`: its size in bytes.
+  - `hash`: its digest, with the algorithm of the baseline.
+
+`xattr` and `streams` are written from Milestone 5. Until then FIM accepts and checks them, but does not write or compare them. For both, an absent field means that FIM did not look, and an empty `{}` or `[]` that it looked and found nothing. A scan that cannot compare these fields says for how many entries, and exits 3.
+
+```json
+"xattr": { "security.capability": "AQAAAgAEAAAAAAAAAAAAAAAAAAA=" }
+
+"streams": [
+  { "name": "Zone.Identifier", "size": 26, "hash": "sha256:9f2c6b1e4d..." }
+]
+```
 
 A reader rejects the baseline (exit 4) if it has an unknown field or value, a duplicate field or path, entries out of order, or counts that do not match the entries. Ignoring any of these could hide a change.
 
@@ -424,6 +454,7 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
   "algorithm": "sha256",
   "options": {
     "exclude": ["*.log"],
+    "exclude_files": ["system-baseline.fim", "system-baseline.fim.sig"],
     "exclude_icase": false,
     "follow_symlinks": false,
     "cross_mounts": false,
@@ -432,13 +463,25 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
   },
   "scan_complete": false,
   "counts": {
-    "regular": 311,
-    "directory": 42,
-    "symlink": 6,
-    "error": 1,
-    "skipped": { "cloud_placeholder": 0, "pseudo_filesystem": 1 }
+    "types": { "regular": 3, "directory": 1, "symlink": 1, "other": 0 },
+    "status": {
+      "ok": 3,
+      "error": 1,
+      "skipped": { "cloud_placeholder": 0, "pseudo_filesystem": 1 }
+    }
   },
   "files": [
+    {
+      "path": "alternatives",
+      "type": "directory",
+      "status": "ok",
+      "size": 4096,
+      "mtime_ns": 1797100000123456789,
+      "mode": "0755",
+      "uid": 0,
+      "gid": 0,
+      "nlink": 2
+    },
     {
       "path": "hosts",
       "type": "regular",
@@ -452,18 +495,29 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
       "hash": "sha256:9f2c6b1e4d..."
     },
     {
-      "path_b64": "cmVwb3J0/w==",
-      "path_display": "report�",
-      "type": "regular",
+      "path_b64": "bG9jYWx0aW1l/w==",
+      "path_display": "localtime�",
+      "type": "symlink",
       "status": "ok",
-      "size": 0,
-      "hash": "sha256:e3b0c44298fc..."
+      "size": 27,
+      "mtime_ns": 1797100000123456789,
+      "mode": "0777",
+      "uid": 0,
+      "gid": 0,
+      "nlink": 1,
+      "link_target": "/usr/share/zoneinfo/Etc/UTC"
     },
     {
-      "path": "ssl/private/key.pem",
+      "path": "shadow",
       "type": "regular",
       "status": "error",
-      "error": "EACCES"
+      "error": "EACCES",
+      "size": 1480,
+      "mtime_ns": 1797100000123456789,
+      "mode": "0640",
+      "uid": 0,
+      "gid": 42,
+      "nlink": 1
     },
     {
       "path": "sysinfo",
@@ -477,7 +531,7 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
 }
 ```
 
-The entries are abridged. `sysinfo` stands for a file from `/proc` that is bind-mounted into `/etc`.
+The digest is shortened. `localtime` with a byte that is not valid UTF-8 shows how such a name is stored. `sysinfo` stands for a file from `/proc` that is bind-mounted into `/etc`.
 
 ### 6.5 Signature file
 
@@ -554,7 +608,8 @@ A scan exits 0 only if every path was compared successfully, apart from those th
 | Path | Result | Exit code |
 | --- | --- | --- |
 | Has a baseline digest, but is an error, a placeholder, on a pseudo-filesystem or changing now | `[ERR]`, `[SKIP]` or `[CHG]` | 3 |
-| Was an error in the baseline and still cannot be read | `[SKIP]` | 3 |
+| Was an error in the baseline and still cannot be read | `[SKIP]`, or `[META]` if its metadata differs | 3 |
+| Has `xattr` or `streams`, which this version cannot compare | As above, and a line in the summary | 3 |
 | Was an error in the baseline and is confirmed absent | `[DEL]` | 3 |
 | In the baseline, absent, but its absence cannot be confirmed | `[ERR]` | 3 |
 | Was skipped in the baseline and still is | `[SKIP]` | No effect |
@@ -675,10 +730,13 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
 | Empty file | Valid digest (`sha256:e3b0c442...`) |
 | File larger than 4 GiB | Correct streaming digest |
-| File unreadable at baseline time and now | Error entry; later scan shows `[SKIP]`, exit 3 |
+| File unreadable at baseline time and now | Error entry with its metadata; later scan shows `[SKIP]`, exit 3 |
+| The same, and its owner, mode, size or time changed | `[META]` with the fields and the recorded error, exit 3 |
 | File unreadable at baseline time, confirmed absent now | `[DEL]` with the recorded error, exit 3 |
 | File unreadable at baseline time, its directory unreadable now | `[ERR]`, exit 3 |
 | Baseline written inside the scanned directory | It and its `.sig` are excluded; next scan exits 0 |
+| A directory or link where the excluded baseline or `.sig` belongs | `[NEW]`, also for what the directory contains |
+| `counts` that do not match the entries | Baseline rejected, exit 4 |
 | File unreadable or a placeholder at baseline time, readable now | `[NEW]`, "no baseline digest", exit 1 |
 | Placeholder at baseline time and now | `[SKIP]`, exit 0 |
 | Path matches a scan-time `--exclude` | `[SKIP]`, exit 3 |

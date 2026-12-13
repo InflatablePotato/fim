@@ -92,7 +92,8 @@ Result: DIFFERENCES FOUND (exit 1)
 `fim init` takes the same options as `fim hash`, `--output` (required) and `--force`, which replaces an
 existing file. The baseline is written completely or not at all, even if you press Ctrl-C. If it is
 inside the directory that it describes, `fim init` excludes it and its future signature
-(`<baseline>.sig`), and lists both under "Exclusions".
+(`<baseline>.sig`), and lists both under "Exclusions". This applies only while they are regular files;
+a directory or link in their place is scanned like everything else.
 
 `fim scan` uses the options recorded in the baseline. It accepts these:
 
@@ -107,8 +108,8 @@ inside the directory that it describes, `fim init` excludes it and its future si
 | Label | Meaning |
 | --- | --- |
 | `[MOD]` | The content, the type or the text of a link is different |
-| `[META]` | Only metadata is different; the fields are listed |
-| `[NEW]` | Not in the baseline. With "no baseline digest": the file can be read now, but could not be when the baseline was made, so its content has never been verified |
+| `[META]` | Only metadata is different; the fields are listed. Also for a file that could be read neither now nor when the baseline was made, and then the scan exits 3 |
+| `[NEW]` | Not in the baseline. With "no baseline digest": the file can be read now, but could not be when the baseline was made, so its content has never been verified; metadata that changed is listed |
 | `[DEL]` | In the baseline, and certainly gone. If it was an error in the baseline, that is shown too, and the scan exits 3 |
 | `[CHG]` | Changed while being hashed, twice |
 | `[ERR]` | Cannot be read now, or is inside a directory that cannot be |

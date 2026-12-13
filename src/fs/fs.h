@@ -38,6 +38,8 @@ typedef struct {
     uint32_t nanoseconds;
 } fim_time;
 
+enum { FIM_SID_TEXT_SIZE = 192 }; /* a Windows security identifier as text has up to 184 */
+
 typedef struct {
     fim_file_type type;
     uint64_t volume;
@@ -53,13 +55,14 @@ typedef struct {
     uint32_t uid;
     uint32_t gid;
     bool has_attributes;
-    uint32_t attributes; /* Windows file attributes */
+    uint32_t attributes;               /* Windows file attributes */
+    char owner_sid[FIM_SID_TEXT_SIZE]; /* Windows, set by fim_fs_open_at if requested; or "" */
 } fim_metadata;
 
 typedef struct {
     bool follow_symlinks;
     bool include_offline; /* read files whose content the system must fetch first (Windows) */
-    bool read_owner;      /* also set node->owner_sid (Windows) */
+    bool read_owner;      /* also set metadata.owner_sid (Windows) */
 } fim_open_options;
 
 /* An object that has been classified and, if it is a regular file or directory, opened. */
@@ -69,7 +72,6 @@ typedef struct {
     bool followed_link;    /* the name is a link, and this is its destination */
     fim_metadata metadata; /* read from the handle if is_open */
     char *link_target;     /* text of a link that was not followed; NULL if it has none */
-    char *owner_sid;       /* Windows, if requested; NULL if it is unknown */
     bool writers_allowed;  /* Windows: another program had the file open for writing */
     bool was_offline;      /* reading the file makes the system fetch its content */
 } fim_node;

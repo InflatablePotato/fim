@@ -153,7 +153,7 @@ static void test_table(void) {
     const char *recorded = "SKIP x: error in the baseline: permission denied\n";
     check(&denied, &a, "NEW x: no baseline digest\n", 1);
     CHECK(content_was_read);
-    check(&denied, &directory, "NEW x: no baseline digest\n", 1);
+    check(&denied, &directory, "MOD x: type: regular -> directory\n", 1);
     check(&denied, &denied, recorded, 3);
     check(&denied, &changing, recorded, 3);
     check(&denied, &offline, recorded, 3);
@@ -178,6 +178,83 @@ static void test_table(void) {
     check(NULL, &offline, "NEW x\n", 1);
     check(NULL, &denied, "ERR x: not in the baseline; permission denied\n", 3);
     check(NULL, &changing, "CHG x: not in the baseline; changed while being hashed\n", 3);
+}
+
+/* An entry that was an error has metadata, but nothing is known about its content. */
+static void test_error_metadata(void) {
+    const fim_entry old = {.type = FIM_TYPE_REGULAR,
+                           .status = FIM_ENTRY_ERROR,
+                           .error = FIM_ERR_PERMISSION,
+                           .has_size = true,
+                           .size = 5,
+                           .has_mtime = true,
+                           .has_mode = true,
+                           .mode = 0600,
+                           .has_nlink = true,
+                           .nlink = 1};
+    fim_entry now = old;
+    check(&old, &now, "SKIP x: error in the baseline: permission denied\n", 3);
+    now.uid = 1;
+    check(&old, &now, "META x: uid; error in the baseline: permission denied\n", 3);
+    CHECK(totals.differences);
+    now.mode = 0644;
+    now.size = 6;
+    now.mtime_ns = 1;
+    now.gid = 1;
+    now.nlink = 2;
+    check(&old, &now,
+          "META x: size, mtime, nlink, mode, uid, gid; error in the baseline: permission denied\n",
+          3);
+
+    now.status = FIM_ENTRY_OK; /* it can be read now */
+    now.hash = hash_a;
+    check(&old, &now, "NEW x: no baseline digest; changed: size, mtime, nlink, mode, uid, gid\n",
+          1);
+
+    /* What is missing on one side could not be read there, so it is not a difference. */
+    const fim_entry denied = FAILED(FIM_TYPE_REGULAR, FIM_ERR_PERMISSION);
+    check(&old, &denied, "SKIP x: error in the baseline: permission denied\n", 3);
+    check(&denied, &old, "SKIP x: error in the baseline: permission denied\n", 3);
+    const fim_entry unknown = FAILED(FIM_TYPE_UNKNOWN, FIM_ERR_IO);
+    check(&old, &unknown, "SKIP x: error in the baseline: permission denied\n", 3);
+    const fim_entry directory = FAILED(FIM_TYPE_DIRECTORY, FIM_ERR_PERMISSION);
+    check(&old, &directory, "MOD x: type: regular -> directory\n", 3);
+
+    char system[] = "S-1-5-18";
+    char user[] = "S-1-5-21-1";
+    fim_entry windows = {.type = FIM_TYPE_REGULAR,
+                         .status = FIM_ENTRY_ERROR,
+                         .error = FIM_ERR_PERMISSION,
+                         .owner_sid = system,
+                         .has_win_attrs = true};
+    fim_entry changed = windows;
+    changed.owner_sid = user;
+    changed.win_attrs = FIM_WIN_HIDDEN;
+    check(&windows, &changed,
+          "META x: owner_sid, win_attrs; error in the baseline: permission denied\n", 3);
+    changed = windows;
+    changed.owner_sid = NULL;
+    check(&windows, &changed, "SKIP x: error in the baseline: permission denied\n", 3);
+
+    /* A directory is still not changed by what is added to it. */
+    fim_entry before = directory;
+    before.has_size = before.has_mtime = before.has_nlink = before.has_mode = true;
+    fim_entry after = before;
+    after.size = 1;
+    after.mtime_ns = 1;
+    after.nlink = 1;
+    check(&before, &after, "SKIP x: error in the baseline: permission denied\n", 3);
+    after.mode = 0700;
+    check(&before, &after, "META x: mode; error in the baseline: permission denied\n", 3);
+}
+
+/* Such a baseline is from a later version. What is not compared must not look like a success. */
+static void test_extended(void) {
+    fim_entry a = FILE_OK(hash_a);
+    a.has_extended = true;
+    const fim_entry now = FILE_OK(hash_a);
+    check(&a, &now, "", 3);
+    CHECK(!totals.differences);
 }
 
 static void test_metadata(void) {
@@ -306,6 +383,13 @@ static void test_baseline_exclusions(void) {
     compare(old, 2, now, 3);
     CHECK_STR(output, "MOD cache: type: regular -> directory\n");
     CHECK(totals.excluded == 1 && exit_code() == 1);
+
+    /* The baseline itself is excluded as a regular file. Before, a directory was there. */
+    const object before[] = {{.path = "b.fim", .entry = DIRECTORY}};
+    object after[] = {
+        {.path = "b.fim", .entry = {.type = FIM_TYPE_REGULAR}, .excluded = FIM_EXCLUDED}};
+    compare(before, 1, after, 1);
+    CHECK_STR(output, "MOD b.fim: type: directory -> regular\n");
 }
 
 static void test_scan_exclusions(void) {
@@ -346,6 +430,8 @@ int main(void) {
     scanned_platform = FIM_PLATFORM_LINUX;
     test_table();
     test_metadata();
+    test_error_metadata();
+    test_extended();
     test_unseen_directories();
     test_order();
     test_baseline_exclusions();

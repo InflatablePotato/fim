@@ -22,7 +22,7 @@ static unsigned select_win_attrs(uint32_t attributes) {
            ((attributes & SYSTEM) != 0 ? (unsigned)FIM_WIN_SYSTEM : 0U);
 }
 
-static void set_metadata(const fim_metadata *metadata, fim_entry *entry) {
+static fim_status set_metadata(const fim_metadata *metadata, fim_entry *entry) {
     entry->has_size = true;
     entry->size = metadata->size;
     set_time(metadata->modified, entry);
@@ -38,6 +38,8 @@ static void set_metadata(const fim_metadata *metadata, fim_entry *entry) {
     if (metadata->has_attributes) {
         entry->win_attrs = select_win_attrs(metadata->attributes);
     }
+    return metadata->owner_sid[0] == '\0' ? FIM_OK
+                                          : fim_copy_text(metadata->owner_sid, &entry->owner_sid);
 }
 
 static fim_status set_link_target(const fim_node *node, fim_entry *entry) {
@@ -50,8 +52,9 @@ static fim_status set_link_target(const fim_node *node, fim_entry *entry) {
                : fim_copy_text(node->link_target, &entry->link_target);
 }
 
-static fim_status describe(const fim_walk_entry *object, const fim_open_options *open,
-                           fim_algorithm algorithm, bool read_content, fim_entry *entry) {
+/* Finds out what cannot be known without opening the object. */
+static fim_status read_object(const fim_walk_entry *object, const fim_open_options *open,
+                              fim_algorithm algorithm, bool read_content, fim_entry *entry) {
     if (object->status != FIM_OK) {
         return object->status;
     }
@@ -68,36 +71,37 @@ static fim_status describe(const fim_walk_entry *object, const fim_open_options 
         }
     }
     /* Only now, because a second attempt at hashing opens the file again. */
-    fim_status status = set_link_target(node, entry);
-    if (status == FIM_OK && node->owner_sid != NULL) {
-        status = fim_copy_text(node->owner_sid, &entry->owner_sid);
-    }
-    set_metadata(&node->metadata, entry);
-    return status;
+    return set_link_target(node, entry);
 }
 
 fim_status fim_record_object(const fim_walk_entry *object, const fim_open_options *open,
                              fim_algorithm algorithm, bool read_content, fim_entry *entry) {
     *entry = (fim_entry){0};
-    fim_status status = describe(object, open, algorithm, read_content, entry);
+    fim_status status = read_object(object, open, algorithm, read_content, entry);
     if (status != FIM_OK) {
-        fim_entry_free(entry); /* an error has no details */
+        fim_entry_free(entry); /* no hash or link target of something that could not be read */
         if (is_fatal(status)) {
             return status;
         }
     }
     entry->type = object->type;
+    /* Also known for most objects that cannot be read. A second attempt can have found another. */
+    const fim_metadata *metadata = status == FIM_OK ? &object->node->metadata : object->metadata;
+    bool is_known = metadata != NULL && metadata->type == object->type;
     if (fim_status_is_skip(status)) {
         entry->status = FIM_ENTRY_SKIPPED;
         entry->reason = status == FIM_ERR_OFFLINE ? FIM_SKIP_PLACEHOLDER : FIM_SKIP_PSEUDO_FS;
-        if (object->metadata != NULL) {
+        if (is_known) {
             entry->has_size = true;
-            entry->size = object->metadata->size;
-            set_time(object->metadata->modified, entry);
+            entry->size = metadata->size;
+            set_time(metadata->modified, entry);
         }
-    } else if (status != FIM_OK) {
+        return fim_copy_text(object->path, &entry->path);
+    }
+    if (status != FIM_OK) {
         entry->status = FIM_ENTRY_ERROR;
         entry->error = status;
     }
-    return fim_copy_text(object->path, &entry->path);
+    status = is_known ? set_metadata(metadata, entry) : FIM_OK;
+    return status == FIM_OK ? fim_copy_text(object->path, &entry->path) : status;
 }

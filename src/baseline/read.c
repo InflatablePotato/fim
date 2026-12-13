@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -7,6 +8,7 @@
 #include "core/clock.h"
 #include "core/exclude.h"
 #include "core/path.h"
+#include "crypto/base64.h"
 
 /*
  * Everything here works on untrusted input. Unknown and duplicate fields are errors, because
@@ -115,11 +117,51 @@ static fim_status parse_exclude(yyjson_val *list, fim_baseline_options *options,
     return FIM_OK;
 }
 
-static fim_status parse_options(yyjson_val *object, fim_baseline_options *options,
+static fim_status parse_exclude_files(yyjson_val *list, bool windows, fim_baseline_options *options,
+                                      fim_baseline_error *error) {
+    if (!yyjson_is_arr(list)) {
+        return invalid(error, "\"exclude_files\" must be a list");
+    }
+    size_t count = yyjson_arr_size(list);
+    if (count == 0) {
+        return FIM_OK;
+    }
+    options->exclude_files = calloc(count, sizeof *options->exclude_files);
+    if (options->exclude_files == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    yyjson_arr_iter iterator = yyjson_arr_iter_with(list);
+    for (yyjson_val *item = yyjson_arr_iter_next(&iterator); item != NULL;
+         item = yyjson_arr_iter_next(&iterator)) {
+        const char *path = get_text(item);
+        if (path == NULL || fim_path_validate(path, strlen(path), windows) != FIM_OK) {
+            return invalid(error, "invalid path in \"exclude_files\"");
+        }
+        fim_status status =
+            fim_copy_text(path, &options->exclude_files[options->exclude_file_count]);
+        if (status != FIM_OK) {
+            return status;
+        }
+        options->exclude_file_count++;
+    }
+    return FIM_OK;
+}
+
+static fim_status parse_options(yyjson_val *object, bool windows, fim_baseline_options *options,
                                 fim_baseline_error *error) {
-    enum { EXCLUDE, EXCLUDE_ICASE, FOLLOW_SYMLINKS, CROSS_MOUNTS, INCLUDE_OFFLINE, MAX_DEPTH, N };
-    static const char *const names[N] = {"exclude",      "exclude_icase",   "follow_symlinks",
-                                         "cross_mounts", "include_offline", "max_depth"};
+    enum {
+        EXCLUDE,
+        EXCLUDE_FILES,
+        EXCLUDE_ICASE,
+        FOLLOW_SYMLINKS,
+        CROSS_MOUNTS,
+        INCLUDE_OFFLINE,
+        MAX_DEPTH,
+        N
+    };
+    static const char *const names[N] = {"exclude",         "exclude_files", "exclude_icase",
+                                         "follow_symlinks", "cross_mounts",  "include_offline",
+                                         "max_depth"};
     yyjson_val *values[N];
     fim_status status = get_members(object, names, N, values, error);
     if (status != FIM_OK) {
@@ -140,50 +182,62 @@ static fim_status parse_options(yyjson_val *object, fim_baseline_options *option
         }
         options->max_depth = (uint32_t)depth;
     }
-    return parse_exclude(values[EXCLUDE], options, error);
+    status = parse_exclude(values[EXCLUDE], options, error);
+    return status == FIM_OK ? parse_exclude_files(values[EXCLUDE_FILES], windows, options, error)
+                            : status;
+}
+
+/* Gets one number for each name. All must be there. */
+static fim_status parse_numbers(yyjson_val *object, const char *const *names, size_t count,
+                                uint64_t *numbers, fim_baseline_error *error) {
+    enum { MOST = 8 };
+    yyjson_val *values[MOST];
+    static_assert((int)FIM_COUNT_TYPES <= MOST && (int)FIM_SKIP_COUNT <= MOST, "too small");
+    fim_status status = get_members(object, names, count, values, error);
+    for (size_t i = 0; status == FIM_OK && i < count; i++) {
+        if (!get_number(values[i], UINT64_MAX, &numbers[i])) {
+            status = invalid(error, "a count is missing or not a number");
+        }
+    }
+    return status;
 }
 
 /* Reads what the header claims; check_counts compares it with the entries. */
 static fim_status parse_counts(yyjson_val *object, fim_baseline_counts *counts,
                                fim_baseline_error *error) {
-    enum { ERRORS = FIM_TYPE_COUNT, SKIPPED, N };
-    const char *names[N];
+    enum { TYPES, STATUS, N };
+    enum { OK, ERRORS, SKIPPED, STATUS_N };
+    static const char *const names[N] = {"types", "status"};
+    static const char *const status_names[STATUS_N] = {"ok", "error", "skipped"};
     const char *reasons[FIM_SKIP_COUNT];
-    for (int i = 0; i < FIM_TYPE_COUNT; i++) {
-        names[i] = fim_type_name((fim_file_type)i);
-    }
-    names[ERRORS] = "error";
-    names[SKIPPED] = "skipped";
     for (int i = 0; i < FIM_SKIP_COUNT; i++) {
         reasons[i] = fim_skip_reason_name((fim_skip_reason)i);
     }
-
     yyjson_val *values[N];
-    yyjson_val *skipped[FIM_SKIP_COUNT];
+    yyjson_val *by_status[STATUS_N];
     fim_status status = get_members(object, names, N, values, error);
     if (status == FIM_OK) {
-        status = get_members(values[SKIPPED], reasons, FIM_SKIP_COUNT, skipped, error);
+        status = parse_numbers(values[TYPES], fim_count_type_names, FIM_COUNT_TYPES, counts->types,
+                               error);
     }
-    if (status != FIM_OK) {
-        return status;
+    if (status == FIM_OK) {
+        status = get_members(values[STATUS], status_names, STATUS_N, by_status, error);
     }
-    bool valid = get_number(values[ERRORS], UINT64_MAX, &counts->errors);
-    for (int i = 0; i < FIM_TYPE_COUNT; i++) {
-        valid =
-            valid && (values[i] == NULL || get_number(values[i], UINT64_MAX, &counts->by_type[i]));
+    if (status == FIM_OK && (!get_number(by_status[OK], UINT64_MAX, &counts->ok) ||
+                             !get_number(by_status[ERRORS], UINT64_MAX, &counts->errors))) {
+        status = invalid(error, "a count is missing or not a number");
     }
-    for (int i = 0; i < FIM_SKIP_COUNT; i++) {
-        valid = valid && get_number(skipped[i], UINT64_MAX, &counts->skipped[i]);
-    }
-    return valid ? FIM_OK : invalid(error, "a count is missing or not a number");
+    return status == FIM_OK
+               ? parse_numbers(by_status[SKIPPED], reasons, FIM_SKIP_COUNT, counts->skipped, error)
+               : status;
 }
 
 static fim_status check_counts(const fim_baseline_counts *claimed, const fim_baseline *baseline,
                                yyjson_val *scan_complete, fim_baseline_error *error) {
     const fim_baseline_counts *actual = &baseline->counts;
-    bool same = claimed->errors == actual->errors;
-    for (int i = 0; i < FIM_TYPE_COUNT; i++) {
-        same = same && claimed->by_type[i] == actual->by_type[i];
+    bool same = claimed->ok == actual->ok && claimed->errors == actual->errors;
+    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
+        same = same && claimed->types[i] == actual->types[i];
     }
     for (int i = 0; i < FIM_SKIP_COUNT; i++) {
         same = same && claimed->skipped[i] == actual->skipped[i];
@@ -213,9 +267,11 @@ enum {
     ENTRY_OWNER_SID,
     ENTRY_NLINK,
     ENTRY_WIN_ATTRS,
+    ENTRY_XATTR, /* the last one that is metadata */
     ENTRY_LINK_TARGET,
     ENTRY_LINK_TARGET_B64,
     ENTRY_HASH,
+    ENTRY_STREAMS,
     ENTRY_FIELDS
 };
 
@@ -235,9 +291,11 @@ static const char *const entry_names[ENTRY_FIELDS] = {
     [ENTRY_OWNER_SID] = "owner_sid",
     [ENTRY_NLINK] = "nlink",
     [ENTRY_WIN_ATTRS] = "win_attrs",
+    [ENTRY_XATTR] = "xattr",
     [ENTRY_LINK_TARGET] = "link_target",
     [ENTRY_LINK_TARGET_B64] = "link_target_b64",
     [ENTRY_HASH] = "hash",
+    [ENTRY_STREAMS] = "streams",
 };
 
 /* Reads text that is stored either as it is or as base64. The caller frees *path. */
@@ -407,8 +465,11 @@ static fim_status parse_status(yyjson_val **values, fim_entry *entry, fim_baseli
         if (failure == NULL || !fim_error_from_name(failure, &entry->error)) {
             return invalid(error, "unknown or missing \"error\"");
         }
-        if (values[ENTRY_REASON] != NULL || has_any(values, ENTRY_SIZE, ENTRY_HASH)) {
+        if (values[ENTRY_REASON] != NULL || has_any(values, ENTRY_LINK_TARGET, ENTRY_STREAMS)) {
             return invalid(error, "an error has fields that it cannot have");
+        }
+        if (entry->type == FIM_TYPE_UNKNOWN && has_any(values, ENTRY_SIZE, ENTRY_XATTR)) {
+            return invalid(error, "an entry of type \"unknown\" has metadata");
         }
         return FIM_OK;
     }
@@ -421,7 +482,7 @@ static fim_status parse_status(yyjson_val **values, fim_entry *entry, fim_baseli
             return invalid(error, "a skipped entry has a hash");
         }
         if (entry->type != FIM_TYPE_REGULAR || values[ENTRY_ERROR] != NULL ||
-            has_any(values, ENTRY_MODE, ENTRY_LINK_TARGET_B64)) {
+            values[ENTRY_STREAMS] != NULL || has_any(values, ENTRY_MODE, ENTRY_LINK_TARGET_B64)) {
             return invalid(error, "a skipped entry has fields that it cannot have");
         }
         return FIM_OK;
@@ -450,6 +511,114 @@ static fim_status parse_hash(yyjson_val *value, fim_algorithm algorithm, fim_ent
         return invalid(error, "invalid hash, or one that does not belong here");
     }
     return fim_copy_text(hash, &entry->hash);
+}
+
+/*
+ * Checks a Linux file capability as the kernel stores it: a little-endian number with the revision
+ * in its highest byte and one flag in its lowest bit, then data whose size the revision decides.
+ */
+static bool is_capability(const unsigned char *data, size_t size) {
+    static const size_t sizes[] = {12, 20, 24}; /* revisions 1 to 3 */
+    if (size < 4) {
+        return false;
+    }
+    unsigned revision = data[3];
+    return revision >= 1 && revision <= 3 && size == sizes[revision - 1] && data[0] <= 1 &&
+           data[1] == 0 && data[2] == 0;
+}
+
+/* An empty object means that the attribute was looked for and is not set. */
+static fim_status parse_xattr(yyjson_val *object, fim_platform platform, fim_entry *entry,
+                              fim_baseline_error *error) {
+    static const char *const names[] = {"security.capability"};
+    if (object == NULL) {
+        return FIM_OK;
+    }
+    if (platform != FIM_PLATFORM_LINUX) {
+        return invalid(error, "only a baseline from Linux can have \"xattr\"");
+    }
+    yyjson_val *value;
+    fim_status status = get_members(object, names, 1, &value, error);
+    if (status == FIM_OK && value != NULL) {
+        const char *text = get_text(value);
+        unsigned char *data = NULL;
+        size_t size = 0;
+        status = text == NULL ? FIM_ERR_USAGE : fim_base64_decode(text, &data, &size);
+        if (status == FIM_ERR_USAGE || (status == FIM_OK && !is_capability(data, size))) {
+            status = invalid(error, "invalid \"security.capability\"");
+        }
+        free(data);
+    }
+    entry->has_extended = true;
+    return status;
+}
+
+/* The name without the ":" and ":$DATA" around it. Windows allows 255 UTF-16 units. */
+static fim_status check_stream_name(const char *name) {
+    if (name[strcspn(name, "/\\:")] != '\0') {
+        return FIM_ERR_INVALID_PATH;
+    }
+    uint16_t *units;
+    size_t count;
+    fim_status status = fim_path_to_utf16(name, &units, &count);
+    if (status == FIM_OK) {
+        free(units);
+        status = count <= 255 ? FIM_OK : FIM_ERR_INVALID_PATH;
+    }
+    return status;
+}
+
+/* Checks one stream and replaces *previous, the name of the one before it or NULL. */
+static fim_status parse_stream(yyjson_val *object, fim_algorithm algorithm, char **previous,
+                               fim_baseline_error *error) {
+    enum { NAME, NAME_B64, SIZE, HASH, N };
+    static const char *const names[N] = {"name", "name_b64", "size", "hash"};
+    yyjson_val *values[N];
+    fim_status status = get_members(object, names, N, values, error);
+    if (status != FIM_OK) {
+        return status;
+    }
+    uint64_t size;
+    const char *hash = get_text(values[HASH]);
+    if (!get_number(values[SIZE], UINT64_MAX, &size) || hash == NULL ||
+        !fim_digest_text_is_valid(algorithm, hash)) {
+        return invalid(error, "invalid or missing \"size\" or \"hash\" of a stream");
+    }
+    char *name = NULL;
+    status = parse_path_text(values[NAME], values[NAME_B64], true, &name);
+    if (status == FIM_OK) {
+        status = check_stream_name(name);
+    }
+    if (status == FIM_OK && *previous != NULL && strcmp(*previous, name) >= 0) {
+        status = invalid(error, "duplicate stream, or streams out of order");
+    } else if (status != FIM_OK && status != FIM_ERR_NO_MEMORY) {
+        status = invalid(error, "invalid or missing \"name\" of a stream");
+    }
+    free(*previous);
+    *previous = name;
+    return status;
+}
+
+/* An empty list means that streams were looked for and there are none. */
+static fim_status parse_streams(yyjson_val *list, const fim_baseline *baseline, fim_entry *entry,
+                                fim_baseline_error *error) {
+    if (list == NULL) {
+        return FIM_OK;
+    }
+    if (baseline->platform != FIM_PLATFORM_WINDOWS || !yyjson_is_arr(list) ||
+        (entry->type != FIM_TYPE_REGULAR && entry->type != FIM_TYPE_DIRECTORY)) {
+        return invalid(error, "invalid \"streams\", or one that does not belong here");
+    }
+    char *previous = NULL;
+    fim_status status = FIM_OK;
+    yyjson_arr_iter iterator = yyjson_arr_iter_with(list);
+    for (yyjson_val *item = yyjson_arr_iter_next(&iterator); status == FIM_OK && item != NULL;
+         item = yyjson_arr_iter_next(&iterator)) {
+        status = parse_stream(item, baseline->algorithm, &previous, error);
+    }
+    free(previous);
+    entry->has_extended = true;
+    return status;
 }
 
 static bool is_too_deep(const char *path, uint32_t max_depth) {
@@ -481,6 +650,12 @@ static fim_status parse_entry(yyjson_val *object, const fim_baseline *baseline, 
     }
     if (status == FIM_OK) {
         status = parse_hash(values[ENTRY_HASH], baseline->algorithm, entry, error);
+    }
+    if (status == FIM_OK) {
+        status = parse_xattr(values[ENTRY_XATTR], baseline->platform, entry, error);
+    }
+    if (status == FIM_OK) {
+        status = parse_streams(values[ENTRY_STREAMS], baseline, entry, error);
     }
     if (status != FIM_OK) {
         return status;
@@ -592,7 +767,8 @@ static fim_status parse_header(yyjson_val **values, fim_baseline *baseline,
             return FIM_ERR_NO_MEMORY;
         }
     }
-    return parse_options(values[HEADER_OPTIONS], &baseline->options, error);
+    return parse_options(values[HEADER_OPTIONS], baseline->platform == FIM_PLATFORM_WINDOWS,
+                         &baseline->options, error);
 }
 
 static fim_status parse_document(yyjson_val *root, fim_baseline *baseline,

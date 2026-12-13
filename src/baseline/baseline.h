@@ -40,6 +40,9 @@ typedef struct {
     char *owner_sid;
     char *link_target; /* the text of a link, or the resolved path of one that was followed */
     char *hash;        /* "<algorithm>:<hex>" */
+    /* It had "xattr" or "streams". These are checked when read, but not kept, compared or written
+     * before Milestone 5. */
+    bool has_extended;
 } fim_entry;
 
 typedef struct {
@@ -49,13 +52,27 @@ typedef struct {
     bool follow_symlinks;
     bool cross_mounts;
     bool include_offline;
-    uint32_t max_depth; /* 0 means no limit */
+    uint32_t max_depth;   /* 0 means no limit */
+    char **exclude_files; /* paths that are excluded only where they are regular files */
+    size_t exclude_file_count;
 } fim_baseline_options;
 
+/* The types that are counted separately. Everything else, also "unknown", is FIM_COUNT_OTHER. */
+typedef enum {
+    FIM_COUNT_REGULAR,
+    FIM_COUNT_DIRECTORY,
+    FIM_COUNT_SYMLINK,
+    FIM_COUNT_OTHER,
+    FIM_COUNT_TYPES
+} fim_count_type;
+
 typedef struct {
-    uint64_t by_type[FIM_TYPE_COUNT]; /* entries with status ok */
+    uint64_t types[FIM_COUNT_TYPES]; /* all entries */
+    uint64_t ok;                     /* all entries again, by status */
     uint64_t errors;
     uint64_t skipped[FIM_SKIP_COUNT];
+    uint64_t hashed;   /* entries with a hash; not in the file */
+    uint64_t extended; /* entries with has_extended; not in the file */
 } fim_baseline_counts;
 
 typedef struct {
@@ -87,6 +104,7 @@ fim_status fim_copy_text(const char *text, char **copy);
 /* Names used in the format. The functions that search return false if there is no such name. */
 const char *fim_type_name(fim_file_type type);
 bool fim_type_from_name(const char *name, fim_file_type *type);
+extern const char *const fim_count_type_names[FIM_COUNT_TYPES];
 const char *fim_platform_name(fim_platform platform);
 bool fim_platform_from_name(const char *name, fim_platform *platform);
 const char *fim_skip_reason_name(fim_skip_reason reason);

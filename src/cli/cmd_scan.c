@@ -128,6 +128,10 @@ static fim_status print_summary(const fim_args *args, const scan_run *run) {
         (void)puts("(New files inside excluded directories are not counted.)");
     }
     fim_print_no_digest(&run->baseline->counts);
+    if (run->baseline->counts.extended > 0) {
+        (void)printf("Not compared by this version: xattr or streams of %" PRIu64 " entries\n",
+                     run->baseline->counts.extended);
+    }
     (void)printf("Result: %s%s (exit %d)\n", totals->incomplete ? "INCOMPLETE, " : "",
                  totals->differences ? "DIFFERENCES FOUND" : "NO DIFFERENCES",
                  get_exit_code(totals));
@@ -182,6 +186,9 @@ static int scan_root(const fim_args *args, const fim_baseline *baseline, const f
                                     .cross_mounts = baseline->options.cross_mounts,
                                     .max_depth = baseline->options.max_depth,
                                     .exclude = exclude,
+                                    .exclude_files =
+                                        (const char *const *)baseline->options.exclude_files,
+                                    .exclude_file_count = baseline->options.exclude_file_count,
                                     .extra_exclude = extra,
                                     .report_excluded = true};
         run.options = &options;

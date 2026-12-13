@@ -14,7 +14,10 @@ typedef struct {
     uint32_t max_depth;         /* objects directly in the root have depth 1; 0 means no limit */
     const fim_exclude *exclude; /* may be NULL */
     const fim_exclude *extra_exclude; /* a second set, tested after the first; may be NULL */
-    bool report_excluded;             /* also visit excluded objects, without opening them */
+    /* Paths that are excluded like by the first set, but only where they are regular files. */
+    const char *const *exclude_files;
+    size_t exclude_file_count;
+    bool report_excluded; /* also visit excluded objects, without opening them */
 } fim_walk_options;
 
 typedef enum {
@@ -35,7 +38,8 @@ typedef struct {
     fim_file_type type;     /* also set on errors, if known */
     const fim_metadata *metadata; /* also set on errors, if known; otherwise NULL */
     fim_walk_limit limit;
-    fim_walk_exclusion excluded; /* if it is, nothing is known except whether it is a directory */
+    fim_walk_exclusion
+        excluded; /* if it is, type is set only for a directory or a file excluded as such */
     bool retried; /* it has already been opened twice, because it changed the first time */
 } fim_walk_entry;
 

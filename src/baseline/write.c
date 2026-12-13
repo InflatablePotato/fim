@@ -118,6 +118,11 @@ static void add_options(writer *w, yyjson_mut_val *root, const fim_baseline_opti
         add(w, yyjson_mut_arr_add_str(doc, exclude, options->exclude[i]));
     }
     add(w, exclude != NULL);
+    yyjson_mut_val *files = yyjson_mut_obj_add_arr(doc, object, "exclude_files");
+    for (size_t i = 0; i < options->exclude_file_count; i++) {
+        add(w, yyjson_mut_arr_add_str(doc, files, options->exclude_files[i]));
+    }
+    add(w, files != NULL);
     add(w, yyjson_mut_obj_add_bool(doc, object, "exclude_icase", options->exclude_icase));
     add(w, yyjson_mut_obj_add_bool(doc, object, "follow_symlinks", options->follow_symlinks));
     add(w, yyjson_mut_obj_add_bool(doc, object, "cross_mounts", options->cross_mounts));
@@ -130,14 +135,14 @@ static void add_options(writer *w, yyjson_mut_val *root, const fim_baseline_opti
 static void add_counts(writer *w, yyjson_mut_val *root, const fim_baseline_counts *counts) {
     yyjson_mut_doc *doc = w->doc;
     yyjson_mut_val *object = yyjson_mut_obj_add_obj(doc, root, "counts");
-    for (int i = 0; i < FIM_TYPE_COUNT; i++) {
-        if (counts->by_type[i] > 0) {
-            add(w, yyjson_mut_obj_add_uint(doc, object, fim_type_name((fim_file_type)i),
-                                           counts->by_type[i]));
-        }
+    yyjson_mut_val *types = yyjson_mut_obj_add_obj(doc, object, "types");
+    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
+        add(w, yyjson_mut_obj_add_uint(doc, types, fim_count_type_names[i], counts->types[i]));
     }
-    add(w, yyjson_mut_obj_add_uint(doc, object, "error", counts->errors));
-    yyjson_mut_val *skipped = yyjson_mut_obj_add_obj(doc, object, "skipped");
+    yyjson_mut_val *status = yyjson_mut_obj_add_obj(doc, object, "status");
+    add(w, yyjson_mut_obj_add_uint(doc, status, "ok", counts->ok));
+    add(w, yyjson_mut_obj_add_uint(doc, status, "error", counts->errors));
+    yyjson_mut_val *skipped = yyjson_mut_obj_add_obj(doc, status, "skipped");
     for (int i = 0; i < FIM_SKIP_COUNT; i++) {
         add(w, yyjson_mut_obj_add_uint(doc, skipped, fim_skip_reason_name((fim_skip_reason)i),
                                        counts->skipped[i]));

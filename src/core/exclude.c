@@ -269,29 +269,6 @@ fim_status fim_exclude_check(const char *pattern) {
     return status;
 }
 
-fim_status fim_exclude_literal(const char *path, char **pattern) {
-    *pattern = NULL;
-    size_t length = strlen(path);
-    if (length > (SIZE_MAX - 2) / 2) {
-        return FIM_ERR_NO_MEMORY;
-    }
-    char *text = malloc(2 * length + 2);
-    if (text == NULL) {
-        return FIM_ERR_NO_MEMORY;
-    }
-    char *end = text;
-    *end++ = '/';
-    for (; *path != '\0'; path++) {
-        if (strchr("*?[\\", *path) != NULL) {
-            *end++ = '\\';
-        }
-        *end++ = *path;
-    }
-    *end = '\0';
-    *pattern = text;
-    return FIM_OK;
-}
-
 fim_status fim_exclude_new(const char *const *patterns, size_t count, bool ignore_case,
                            fim_exclude **exclude) {
     *exclude = NULL;

@@ -18,13 +18,27 @@
 typedef struct {
     fim_baseline *baseline;
     const fim_walk_options *options;
-    bool reported; /* the reason for stopping has been printed */
+    const char *output; /* the path of the output below the root, or NULL if it is elsewhere */
+    bool reported;      /* the reason for stopping has been printed */
 } init_run;
+
+/*
+ * With --force the output can replace a link, which is not excluded as a regular file is. Then
+ * neither the link nor, if it was followed, what it leads to will be there for the next scan.
+ */
+static bool will_be_replaced(const init_run *run, const char *path) {
+    size_t length = run->output == NULL ? 0 : strlen(run->output);
+    return length > 0 && strncmp(path, run->output, length) == 0 &&
+           (path[length] == '\0' || path[length] == '/');
+}
 
 static fim_status record_entry(void *context, const fim_walk_entry *object) {
     init_run *run = context;
     if (object->path[0] == '\0') { /* the root itself cannot be listed */
         return object->status;
+    }
+    if (will_be_replaced(run, object->path)) {
+        return FIM_OK;
     }
     bool windows = run->baseline->platform == FIM_PLATFORM_WINDOWS;
     fim_status status = fim_path_validate(object->path, strlen(object->path), windows);
@@ -92,9 +106,10 @@ static const char *path_inside(char *directory, const char *root) {
 enum { OWN_FILE_COUNT = 2 };
 
 /*
- * If the output is inside the root, adds patterns for the files that FIM itself writes there, or
- * every scan would report them. They are recorded like any other, so nothing is hidden silently.
- * options->exclude has room for them. Returns FIM_ERR_INVALID_PATH if they cannot be stored.
+ * If the output is inside the root, excludes the files that FIM itself writes there, or every scan
+ * would report them. They are recorded, so nothing is hidden silently, and excluded only while they
+ * are regular files, so that nobody can hide a directory there. Returns FIM_ERR_INVALID_PATH if the
+ * format cannot store their paths.
  */
 static fim_status exclude_own_files(const fim_output *output, const char *root,
                                     fim_baseline_options *options) {
@@ -110,30 +125,29 @@ static fim_status exclude_own_files(const fim_output *output, const char *root,
     const char *inside = path_inside(directory, root);
     char *name = NULL;
     char *path = NULL;
-    char *pattern = NULL;
     if (inside != NULL) {
         status = fim_output_name(output, &name);
         if (status == FIM_OK) {
             status = fim_path_join(inside, name, &path);
         }
-        if (status == FIM_OK) {
-            status = fim_exclude_literal(path, &pattern);
-        }
-        if (status == FIM_OK && !fim_path_is_text(pattern)) {
+        if (status == FIM_OK && !fim_path_is_text(path)) {
             status = FIM_ERR_INVALID_PATH;
         }
+        if (status == FIM_OK) {
+            options->exclude_files = calloc(OWN_FILE_COUNT, sizeof *options->exclude_files);
+            status = options->exclude_files == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+        }
         for (size_t i = 0; status == FIM_OK && i < OWN_FILE_COUNT; i++) {
-            size_t size = strlen(pattern) + strlen(suffixes[i]) + 1;
+            size_t size = strlen(path) + strlen(suffixes[i]) + 1;
             char *own = malloc(size);
             if (own == NULL) {
                 status = FIM_ERR_NO_MEMORY;
             } else {
-                (void)snprintf(own, size, "%s%s", pattern, suffixes[i]);
-                options->exclude[options->exclude_count++] = own;
+                (void)snprintf(own, size, "%s%s", path, suffixes[i]);
+                options->exclude_files[options->exclude_file_count++] = own;
             }
         }
     }
-    free(pattern);
     free(path);
     free(name);
     free(directory);
@@ -173,8 +187,8 @@ static fim_status make_header(const fim_args *args, const char *root, const fim_
     options->cross_mounts = args->cross_mounts;
     options->include_offline = args->include_offline;
     options->max_depth = args->max_depth;
-    if (status == FIM_OK) {
-        options->exclude = calloc(args->exclude_count + OWN_FILE_COUNT, sizeof *options->exclude);
+    if (status == FIM_OK && args->exclude_count > 0) {
+        options->exclude = calloc(args->exclude_count, sizeof *options->exclude);
         status = options->exclude == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
     }
     for (size_t i = 0; status == FIM_OK && i < args->exclude_count; i++) {
@@ -199,7 +213,7 @@ static fim_status write_baseline(const fim_baseline *baseline, fim_output *outpu
 
 static fim_status print_summary(const fim_args *args, const fim_baseline *baseline) {
     const fim_baseline_counts *counts = &baseline->counts;
-    uint64_t hashed = counts->by_type[FIM_TYPE_REGULAR];
+    uint64_t hashed = counts->hashed;
     uint64_t skipped = counts->skipped[FIM_SKIP_PLACEHOLDER] + counts->skipped[FIM_SKIP_PSEUDO_FS];
     (void)printf("%-13s%" PRIu64 "\n", "Files found:", hashed + skipped + counts->errors);
     (void)printf("%-13s%" PRIu64 "\n", "Hashed:", hashed);
@@ -233,6 +247,9 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
                                  baseline.options.exclude_count, baseline.options.exclude_icase,
                                  &exclude);
         options->exclude = exclude;
+        options->exclude_files = (const char *const *)baseline.options.exclude_files;
+        options->exclude_file_count = baseline.options.exclude_file_count;
+        run.output = options->exclude_file_count > 0 ? options->exclude_files[0] : NULL;
     }
     if (status == FIM_OK) {
         (void)puts("Creating baseline...");
@@ -259,7 +276,9 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
         status = print_summary(args, &baseline);
     }
     uint64_t errors = baseline.counts.errors;
-    options->exclude = NULL;
+    options->exclude = NULL; /* these belong to the baseline, or are freed here */
+    options->exclude_files = NULL;
+    options->exclude_file_count = 0;
     fim_exclude_free(exclude);
     fim_baseline_free(&baseline);
     if (status != FIM_OK) {

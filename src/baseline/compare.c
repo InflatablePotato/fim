@@ -51,6 +51,8 @@ fim_status fim_compare_new(const fim_compare_options *options, fim_comparison **
         return FIM_ERR_NO_MEMORY;
     }
     c->options = *options;
+    /* Fields that this version cannot compare must not look like a full check. */
+    c->totals.incomplete = options->baseline->counts.extended > 0;
     fim_status status = FIM_OK;
     if (options->pattern_count > 0) {
         c->patterns = calloc(options->pattern_count, sizeof *c->patterns);
@@ -219,11 +221,12 @@ fim_status fim_compare_finish(fim_comparison *c) {
     return status;
 }
 
-static fim_status report_type_change(fim_comparison *c, const fim_entry *old, fim_file_type type) {
+static fim_status report_type_change(fim_comparison *c, const fim_entry *old, fim_file_type type,
+                                     coverage covered) {
     char detail[64];
     (void)snprintf(detail, sizeof detail, "type: %s -> %s", fim_type_name(old->type),
                    fim_type_name(type));
-    return report(c, FIM_RESULT_MODIFIED, CHECKED, old->path, detail);
+    return report(c, FIM_RESULT_MODIFIED, covered, old->path, detail);
 }
 
 static bool same_text(const char *a, const char *b) {
@@ -248,21 +251,26 @@ static void add_field(field_list *list, bool differs, const char *name) {
 
 /*
  * Lists the metadata that differs. On the platform of the baseline, a field that only one side has
- * is a difference; elsewhere it is one that the platform does not have.
+ * is a difference; elsewhere it is one that the platform does not have. If one side is an error, a
+ * field can also be missing because it could not be read, and the size matters, because there is no
+ * hash to compare.
  */
 static void compare_metadata(const fim_comparison *c, const fim_entry *old, const fim_entry *now,
                              field_list *list) {
     bool same_platform = c->options.baseline->platform == c->options.platform;
+    bool with_error = old->status != FIM_ENTRY_OK || now->status != FIM_ENTRY_OK;
+    bool need_both = same_platform && !with_error;
     if (old->type != FIM_TYPE_DIRECTORY) { /* adding a file to a directory changes these */
+        add_field(list, with_error && old->has_size && now->has_size && old->size != now->size,
+                  "size");
         bool both = old->has_mtime && now->has_mtime;
         add_field(list,
                   both ? old->mtime_ns != now->mtime_ns
-                       : same_platform && old->has_mtime != now->has_mtime,
+                       : need_both && old->has_mtime != now->has_mtime,
                   "mtime");
         both = old->has_nlink && now->has_nlink;
         add_field(list,
-                  both ? old->nlink != now->nlink
-                       : same_platform && old->has_nlink != now->has_nlink,
+                  both ? old->nlink != now->nlink : need_both && old->has_nlink != now->has_nlink,
                   "nlink");
     }
     if (old->has_mode && now->has_mode) {
@@ -270,16 +278,20 @@ static void compare_metadata(const fim_comparison *c, const fim_entry *old, cons
         add_field(list, old->uid != now->uid, "uid");
         add_field(list, old->gid != now->gid, "gid");
     } else {
-        add_field(list, same_platform && old->has_mode != now->has_mode, "mode");
+        add_field(list, need_both && old->has_mode != now->has_mode, "mode");
     }
     if (same_platform) {
-        add_field(list, !same_text(old->owner_sid, now->owner_sid), "owner_sid");
+        bool both = old->owner_sid != NULL && now->owner_sid != NULL;
+        add_field(list, (both || need_both) && !same_text(old->owner_sid, now->owner_sid),
+                  "owner_sid");
+        both = old->has_win_attrs && now->has_win_attrs;
         add_field(list,
-                  old->has_win_attrs != now->has_win_attrs || old->win_attrs != now->win_attrs,
+                  both ? old->win_attrs != now->win_attrs
+                       : need_both && old->has_win_attrs != now->has_win_attrs,
                   "win_attrs");
     }
     /* For anything but a link, this is where a link that was followed leads. */
-    if (old->type != FIM_TYPE_SYMLINK) {
+    if (old->type != FIM_TYPE_SYMLINK && !with_error) {
         add_field(list, !same_text(old->link_target, now->link_target), "link_target");
     }
 }
@@ -287,7 +299,7 @@ static void compare_metadata(const fim_comparison *c, const fim_entry *old, cons
 /* Both descriptions are complete. */
 static fim_status compare_entries(fim_comparison *c, const fim_entry *old, const fim_entry *now) {
     if (old->type != now->type) {
-        return report_type_change(c, old, now->type);
+        return report_type_change(c, old, now->type, CHECKED);
     }
     if (old->type == FIM_TYPE_REGULAR && !same_text(old->hash, now->hash)) {
         return report(c, FIM_RESULT_MODIFIED, CHECKED, old->path, NULL);
@@ -316,15 +328,40 @@ static fim_status report_skipped(fim_comparison *c, const fim_entry *old, const 
                   fim_status_message(reason));
 }
 
+/* old was an error. Its content is unknown, but usually not its metadata. */
+static fim_status classify_error(fim_comparison *c, const fim_entry *old, const fim_entry *now) {
+    /* It was listed but then not found, so whether it is gone is not certain. A followed link that
+     * leads nowhere is different: it was not found when the baseline was made either. */
+    if (now->status == FIM_ENTRY_ERROR && now->error == FIM_ERR_NOT_FOUND &&
+        old->error != FIM_ERR_NOT_FOUND) {
+        return report_unreadable(c, old, now);
+    }
+    bool readable = now->status == FIM_ENTRY_OK;
+    if (old->type != now->type && old->type != FIM_TYPE_UNKNOWN && now->type != FIM_TYPE_UNKNOWN) {
+        return report_type_change(c, old, now->type, readable ? CHECKED : NOT_CHECKED);
+    }
+    field_list list = {.length = 0};
+    if (now->status != FIM_ENTRY_SKIPPED) {
+        compare_metadata(c, old, now, &list);
+    }
+    char detail[256];
+    if (readable) {
+        (void)snprintf(detail, sizeof detail, "no baseline digest%s%s",
+                       list.length == 0 ? "" : "; changed: ", list.length == 0 ? "" : list.text);
+        return report(c, FIM_RESULT_NEW, CHECKED, old->path, detail);
+    }
+    if (list.length == 0) {
+        return report_recorded_error(c, old, FIM_RESULT_SKIPPED);
+    }
+    (void)snprintf(detail, sizeof detail, "%s; error in the baseline: %s", list.text,
+                   fim_status_message(old->error));
+    return report(c, FIM_RESULT_METADATA, NOT_CHECKED, old->path, detail);
+}
+
 /* Classifies an object that is not excluded. old is NULL if it is not in the baseline. */
 static fim_status classify(fim_comparison *c, const fim_entry *old, const fim_entry *now) {
-    if (old != NULL && old->status == FIM_ENTRY_ERROR && now->status != FIM_ENTRY_OK) {
-        /* It was listed but then not found, so whether it is gone is not certain. A followed link
-         * that leads nowhere is different: it was not found when the baseline was made either. */
-        bool vanished = now->status == FIM_ENTRY_ERROR && now->error == FIM_ERR_NOT_FOUND &&
-                        old->error != FIM_ERR_NOT_FOUND;
-        return vanished ? report_unreadable(c, old, now)
-                        : report_recorded_error(c, old, FIM_RESULT_SKIPPED);
+    if (old != NULL && old->status == FIM_ENTRY_ERROR) {
+        return classify_error(c, old, now);
     }
     if (now->status == FIM_ENTRY_ERROR) {
         return report_unreadable(c, old, now);
@@ -338,8 +375,8 @@ static fim_status classify(fim_comparison *c, const fim_entry *old, const fim_en
     if (old->status == FIM_ENTRY_OK) {
         return compare_entries(c, old, now);
     }
-    if (old->status == FIM_ENTRY_SKIPPED && now->type != FIM_TYPE_REGULAR) {
-        return report_type_change(c, old, now->type);
+    if (now->type != FIM_TYPE_REGULAR) { /* only regular files are skipped */
+        return report_type_change(c, old, now->type, CHECKED);
     }
     return report(c, FIM_RESULT_NEW, CHECKED, now->path, "no baseline digest");
 }
@@ -359,9 +396,10 @@ static fim_status next_excluded_by_baseline(fim_comparison *c, const fim_compare
     if (old->status == FIM_ENTRY_ERROR) {
         return report_recorded_error(c, old, FIM_RESULT_SKIPPED);
     }
-    /* A pattern such as "cache/" covers a directory, but not the file that was there before. */
-    if (object->type == FIM_TYPE_DIRECTORY && old->type != FIM_TYPE_DIRECTORY) {
-        return report_type_change(c, old, object->type);
+    /* A pattern such as "cache/" covers a directory, but not the file that was there before. The
+     * baseline itself is excluded as a file, but not a directory that was in its place. */
+    if (object->type != FIM_TYPE_UNKNOWN && old->type != object->type) {
+        return report_type_change(c, old, object->type, CHECKED);
     }
     return report(c, FIM_RESULT_ERROR, NOT_CHECKED, old->path,
                   "matches an exclusion of the baseline");

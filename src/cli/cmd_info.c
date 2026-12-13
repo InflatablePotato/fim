@@ -32,10 +32,9 @@ static fim_status print_baseline(const char *path, const fim_baseline *baseline)
     (void)printf("%-13s%s\n", "Complete:", counts->errors == 0 ? "yes" : "no (PARTIAL baseline)");
     (void)printf("%-13s%zu", "Entries:", baseline->entry_count);
     const char *separator = " (";
-    for (int i = 0; i < FIM_TYPE_COUNT; i++) {
-        if (counts->by_type[i] > 0) {
-            (void)printf("%s%s %" PRIu64, separator, fim_type_name((fim_file_type)i),
-                         counts->by_type[i]);
+    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
+        if (counts->types[i] > 0) {
+            (void)printf("%s%s %" PRIu64, separator, fim_count_type_names[i], counts->types[i]);
             separator = ", ";
         }
     }

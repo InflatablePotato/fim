@@ -423,36 +423,45 @@ static fim_status read_link(HANDLE handle, char **target) {
  * Reads the owner of an open object. The right to do so is separate from the right to read, so this
  * uses a second handle and is allowed to fail: the owner is then unknown.
  */
-static fim_status read_owner(HANDLE object, char **owner) {
-    *owner = NULL;
+static void read_owner(HANDLE object, char owner[FIM_SID_TEXT_SIZE]) {
     HANDLE handle;
     /* An empty name relative to an object is the object itself. */
     if (open_child(object, L"", 0, OPEN_OWNER, false, &handle) != FIM_OK) {
-        return FIM_OK;
+        return;
     }
-    fim_status status = FIM_OK;
     PSID sid = NULL;
     PSECURITY_DESCRIPTOR descriptor = NULL;
     if (GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &sid, NULL, NULL, NULL,
                         &descriptor) == ERROR_SUCCESS) {
         wchar_t *text;
         if (sid != NULL && ConvertSidToStringSidW(sid, &text)) {
-            status = from_wide(text, wcslen(text), owner);
+            size_t length = wcslen(text); /* only ASCII characters */
+            for (size_t i = 0; length < FIM_SID_TEXT_SIZE && i <= length; i++) {
+                owner[i] = (char)text[i];
+            }
             (void)LocalFree(text);
         }
         (void)LocalFree(descriptor);
     }
     (void)CloseHandle(handle);
-    return status;
+}
+
+/* A cloud placeholder that will not be read is left alone, because any open could fetch it. */
+static void add_owner(HANDLE handle, const fim_open_options *options, fim_metadata *metadata) {
+    bool leave = !options->include_offline && (metadata->attributes & OFFLINE_ATTRIBUTES) != 0;
+    if (options->read_owner && !leave) {
+        read_owner(handle, metadata->owner_sid);
+    }
 }
 
 /*
  * Looks at a name through a handle that cannot read content. *is_link tells whether the name
- * itself is a link. link_target and owner may be NULL; otherwise they receive the text of a link
- * that is not followed, and the owner of an object that will not be opened again.
+ * itself is a link. link_target may be NULL; otherwise it receives the text of a link that is not
+ * followed. The owner is read here and not after opening, because that can fail.
  */
-static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata *metadata,
-                        bool *is_link, char **link_target, char **owner) {
+static fim_status probe(const lookup *target, const fim_open_options *options,
+                        fim_metadata *metadata, bool *is_link, char **link_target) {
+    bool follow_symlinks = options->follow_symlinks;
     HANDLE handle;
     fim_status status = lookup_open(target, OPEN_PROBE, false, &handle);
     if (status != FIM_OK) {
@@ -463,9 +472,8 @@ static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata
     if (*is_link && !follow_symlinks && link_target != NULL) {
         status = read_link(handle, link_target);
     }
-    if (status == FIM_OK && owner != NULL && metadata->type != FIM_TYPE_REGULAR &&
-        metadata->type != FIM_TYPE_DIRECTORY && !(*is_link && follow_symlinks)) {
-        status = read_owner(handle, owner);
+    if (status == FIM_OK && !(*is_link && follow_symlinks)) {
+        add_owner(handle, options, metadata);
     }
     (void)CloseHandle(handle);
     if (!*is_link || !follow_symlinks) {
@@ -476,6 +484,9 @@ static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata
     status = lookup_open(target, OPEN_PROBE, true, &handle);
     if (status == FIM_OK) {
         status = read_metadata(handle, metadata);
+        if (status == FIM_OK) {
+            add_owner(handle, options, metadata);
+        }
         (void)CloseHandle(handle);
     }
     return status;
@@ -511,6 +522,7 @@ static fim_status open_content(const lookup *target, fim_node *node) {
         (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
         return status;
     }
+    memcpy(actual.owner_sid, node->metadata.owner_sid, sizeof actual.owner_sid);
     node->metadata = actual;
     node->handle = (intptr_t)handle;
     node->is_open = true;
@@ -558,8 +570,7 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         return FIM_ERR_OFFLINE;
     }
     bool is_link;
-    status = probe(&target, options->follow_symlinks, &node->metadata, &is_link, &node->link_target,
-                   options->read_owner ? &node->owner_sid : NULL);
+    status = probe(&target, options, &node->metadata, &is_link, &node->link_target);
     if (status == FIM_OK && node->metadata.type == FIM_TYPE_REGULAR) {
         node->was_offline = (node->metadata.attributes & OFFLINE_ATTRIBUTES) != 0;
         if (node->was_offline && !options->include_offline) {
@@ -571,9 +582,6 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         if (node->metadata.type == FIM_TYPE_REGULAR || node->metadata.type == FIM_TYPE_DIRECTORY) {
             status = open_content(&target, node);
         }
-    }
-    if (status == FIM_OK && node->is_open && options->read_owner) {
-        status = read_owner((HANDLE)node->handle, &node->owner_sid);
     }
     free(target.text);
     if (status != FIM_OK) {
@@ -653,8 +661,6 @@ fim_status fim_fs_handle_path(const fim_node *node, char **path) {
 fim_status fim_fs_close(fim_node *node) {
     free(node->link_target);
     node->link_target = NULL;
-    free(node->owner_sid);
-    node->owner_sid = NULL;
     if (!node->is_open) {
         return FIM_OK;
     }
@@ -682,7 +688,8 @@ static bool entry_is_directory(const fim_node *directory, const FILE_FULL_DIR_IN
     fim_metadata metadata;
     bool is_link;
     bool result = lookup_init(directory, name, &target) == FIM_OK &&
-                  probe(&target, true, &metadata, &is_link, NULL, NULL) == FIM_OK &&
+                  probe(&target, &(fim_open_options){.follow_symlinks = true}, &metadata, &is_link,
+                        NULL) == FIM_OK &&
                   metadata.type == FIM_TYPE_DIRECTORY;
     free(target.text);
     return result;

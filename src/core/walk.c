@@ -213,6 +213,30 @@ static fim_status open_entry(const walker *w, directory *dir, const step *curren
     return status;
 }
 
+/*
+ * Tests the object at w->path against options->exclude_files. A link is not a regular file, even if
+ * links are followed. If it cannot tell, the object is visited, and any error reported, as usual.
+ */
+static bool is_excluded_file(const walker *w, const directory *dir, const step *current) {
+    const fim_walk_options *options = w->options;
+    size_t i = 0;
+    while (i < options->exclude_file_count && strcmp(options->exclude_files[i], w->path) != 0) {
+        i++;
+    }
+    if (i == options->exclude_file_count) {
+        return false;
+    }
+    if (current->listed->is_offline) { /* only files are marked */
+        return true;
+    }
+    fim_node node;
+    /* A file that cannot be opened has still been examined, so the status does not matter. */
+    (void)fim_fs_open_at(&dir->node, current->name, &(fim_open_options){0}, &node);
+    bool is_file = node.metadata.type == FIM_TYPE_REGULAR;
+    (void)fim_fs_close(&node); /* only read from, so nothing can be lost */
+    return is_file;
+}
+
 static fim_status visit(walker *w, directory *dir, const step *current) {
     size_t length = 0;
     fim_status status = set_path(w, dir, current->name, &length);
@@ -220,8 +244,12 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
         return status;
     }
     fim_walk_entry entry = {.path = w->path, .parent = &dir->node, .name = current->name};
+    entry.type = current->is_directory ? FIM_TYPE_DIRECTORY : FIM_TYPE_UNKNOWN;
     if (fim_exclude_matches(w->options->exclude, w->path, current->is_directory)) {
         entry.excluded = FIM_EXCLUDED;
+    } else if (is_excluded_file(w, dir, current)) {
+        entry.excluded = FIM_EXCLUDED;
+        entry.type = FIM_TYPE_REGULAR;
     } else if (fim_exclude_matches(w->options->extra_exclude, w->path, current->is_directory)) {
         entry.excluded = FIM_EXCLUDED_EXTRA;
     }
@@ -229,7 +257,6 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
         if (!w->options->report_excluded) {
             return FIM_OK;
         }
-        entry.type = current->is_directory ? FIM_TYPE_DIRECTORY : FIM_TYPE_UNKNOWN;
         return w->visitor(w->context, &entry);
     }
 
@@ -296,10 +323,9 @@ fim_status fim_walk(const fim_node *root, const fim_walk_options *options, fim_w
         fim_walk_entry entry = {.path = "", .status = status};
         return visitor(context, &entry);
     }
-    /* The caller keeps the handle and the strings, and frees them. */
+    /* The caller keeps the handle and the link text. */
     dir->node.is_open = false;
     dir->node.link_target = NULL;
-    dir->node.owner_sid = NULL;
     status = walk_from(&w, dir);
     free(w.path);
     return status;

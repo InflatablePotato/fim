@@ -118,9 +118,15 @@ fim_status fim_print_options(const fim_baseline_options *options) {
         (void)fputs(i == 0 ? "" : ", ", stdout);
         status = fim_print_text(options->exclude[i]);
     }
-    (void)puts(options->exclude_count == 0 ? "none"
-               : options->exclude_icase    ? " (ignoring case)"
-                                           : "");
+    if (options->exclude_count > 0 && options->exclude_icase) {
+        (void)fputs(" (ignoring case)", stdout);
+    }
+    for (size_t i = 0; status == FIM_OK && i < options->exclude_file_count; i++) {
+        (void)fputs(i == 0 && options->exclude_count == 0 ? "" : ", ", stdout);
+        status = fim_print_text(options->exclude_files[i]);
+        (void)fputs(" (only as a regular file)", stdout);
+    }
+    (void)puts(options->exclude_count + options->exclude_file_count == 0 ? "none" : "");
 
     const struct {
         bool set;

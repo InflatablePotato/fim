@@ -15,6 +15,13 @@ static const char *const type_names[FIM_TYPE_COUNT] = {
     [FIM_TYPE_OTHER] = "other",
 };
 
+const char *const fim_count_type_names[FIM_COUNT_TYPES] = {
+    [FIM_COUNT_REGULAR] = "regular",
+    [FIM_COUNT_DIRECTORY] = "directory",
+    [FIM_COUNT_SYMLINK] = "symlink",
+    [FIM_COUNT_OTHER] = "other",
+};
+
 static const char *const platform_names[FIM_PLATFORM_COUNT] = {
     [FIM_PLATFORM_LINUX] = "linux",
     [FIM_PLATFORM_WINDOWS] = "windows",
@@ -114,6 +121,19 @@ fim_status fim_copy_text(const char *text, char **copy) {
     return FIM_OK;
 }
 
+static fim_count_type count_type(fim_file_type type) {
+    switch (type) {
+    case FIM_TYPE_REGULAR:
+        return FIM_COUNT_REGULAR;
+    case FIM_TYPE_DIRECTORY:
+        return FIM_COUNT_DIRECTORY;
+    case FIM_TYPE_SYMLINK:
+        return FIM_COUNT_SYMLINK;
+    default:
+        return FIM_COUNT_OTHER;
+    }
+}
+
 fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry) {
     if (baseline->entry_count == baseline->entry_capacity) {
         size_t grown = baseline->entry_capacity == 0 ? 64 : baseline->entry_capacity * 2;
@@ -127,17 +147,21 @@ fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry) {
         baseline->entries = entries;
         baseline->entry_capacity = grown;
     }
+    fim_baseline_counts *counts = &baseline->counts;
+    counts->types[count_type(entry->type)]++;
     switch (entry->status) {
     case FIM_ENTRY_OK:
-        baseline->counts.by_type[entry->type]++;
+        counts->ok++;
         break;
     case FIM_ENTRY_ERROR:
-        baseline->counts.errors++;
+        counts->errors++;
         break;
     case FIM_ENTRY_SKIPPED:
-        baseline->counts.skipped[entry->reason]++;
+        counts->skipped[entry->reason]++;
         break;
     }
+    counts->hashed += entry->hash != NULL ? 1 : 0;
+    counts->extended += entry->has_extended ? 1 : 0;
     baseline->entries[baseline->entry_count++] = *entry;
     *entry = (fim_entry){0};
     return FIM_OK;
@@ -160,6 +184,10 @@ void fim_baseline_free(fim_baseline *baseline) {
         free(baseline->options.exclude[i]);
     }
     free(baseline->options.exclude);
+    for (size_t i = 0; i < baseline->options.exclude_file_count; i++) {
+        free(baseline->options.exclude_files[i]);
+    }
+    free(baseline->options.exclude_files);
     free(baseline->fim_version);
     free(baseline->id);
     free(baseline->created);

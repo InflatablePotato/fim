@@ -13,11 +13,13 @@ static const char linux_text[] =
     "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.1.0\","
     "\"id\":\"4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c\",\"created\":\"2026-12-12T21:00:00Z\","
     "\"host\":\"web-01\",\"platform\":\"linux\",\"root\":\"/etc\",\"algorithm\":\"sha256\","
-    "\"options\":{\"exclude\":[\"*.log\"],\"exclude_icase\":false,\"follow_symlinks\":false,"
+    "\"options\":{\"exclude\":[\"*.log\"],\"exclude_files\":[\"b.fim\",\"b.fim.sig\"],\"exclude_"
+    "icase\":false,\"follow_symlinks\":false,"
     "\"cross_mounts\":false,\"include_offline\":true,\"max_depth\":3},"
     "\"scan_complete\":false,"
-    "\"counts\":{\"regular\":2,\"symlink\":1,\"directory\":1,\"error\":1,"
-    "\"skipped\":{\"cloud_placeholder\":0,\"pseudo_filesystem\":1}},"
+    "\"counts\":{\"types\":{\"regular\":4,\"directory\":1,\"symlink\":1,\"other\":1},"
+    "\"status\":{\"ok\":4,\"error\":2,"
+    "\"skipped\":{\"cloud_placeholder\":0,\"pseudo_filesystem\":1}}},"
     "\"files\":["
     "{\"path\":\"a\",\"type\":\"directory\",\"status\":\"ok\",\"mode\":\"0755\",\"uid\":0,"
     "\"gid\":0},"
@@ -25,6 +27,8 @@ static const char linux_text[] =
     "\"mtime_ns\":1797100000123456789,\"mode\":\"4644\",\"uid\":7,\"gid\":4294967295,\"nlink\":1,"
     "\"hash\":\"sha256:" HEX64 "\"},"
     "{\"path\":\"a/c\",\"type\":\"unknown\",\"status\":\"error\",\"error\":\"EACCES\"},"
+    "{\"path\":\"a/d\",\"type\":\"regular\",\"status\":\"error\",\"error\":\"EACCES\","
+    "\"size\":9,\"mtime_ns\":2,\"mode\":\"0600\",\"uid\":3,\"gid\":4,\"nlink\":1},"
     "{\"path\":\"link\",\"type\":\"symlink\",\"status\":\"ok\",\"mtime_ns\":-5,"
     "\"link_target_b64\":\"/w==\"},"
     "{\"path_b64\":\"cmVwb3J0/w==\",\"path_display\":\"report\xEF\xBF\xBD\",\"type\":\"regular\","
@@ -37,11 +41,13 @@ static const char windows_text[] =
     "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.1.0\","
     "\"id\":\"4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c\",\"created\":\"2026-12-12T21:00:00Z\","
     "\"host\":\"PC\",\"platform\":\"windows\",\"root\":\"C:\\\\Data\",\"algorithm\":\"sha256\","
-    "\"options\":{\"exclude\":[],\"exclude_icase\":true,\"follow_symlinks\":false,"
+    "\"options\":{\"exclude\":[],\"exclude_files\":[],\"exclude_icase\":true,\"follow_symlinks\":"
+    "false,"
     "\"cross_mounts\":false,\"include_offline\":false,\"max_depth\":null},"
     "\"scan_complete\":true,"
-    "\"counts\":{\"regular\":1,\"error\":0,"
-    "\"skipped\":{\"cloud_placeholder\":1,\"pseudo_filesystem\":0}},"
+    "\"counts\":{\"types\":{\"regular\":2,\"directory\":0,\"symlink\":0,\"other\":0},"
+    "\"status\":{\"ok\":1,\"error\":0,"
+    "\"skipped\":{\"cloud_placeholder\":1,\"pseudo_filesystem\":0}}},"
     "\"files\":["
     "{\"path\":\"Cloud\",\"type\":\"regular\",\"status\":\"skipped\","
     "\"reason\":\"cloud_placeholder\"},"
@@ -106,8 +112,8 @@ static void test_fields(void) {
     fim_baseline b;
     fim_baseline_error error;
     CHECK(parse(linux_text, &b, &error) == FIM_OK);
-    if (b.entry_count != 6) {
-        CHECK(b.entry_count == 6);
+    if (b.entry_count != 7) {
+        CHECK(b.entry_count == 7);
         fim_baseline_free(&b);
         return;
     }
@@ -117,7 +123,11 @@ static void test_fields(void) {
     CHECK(b.platform == FIM_PLATFORM_LINUX && b.algorithm == FIM_ALG_SHA256);
     CHECK(b.options.exclude_count == 1 && b.options.max_depth == 3 && b.options.include_offline);
     CHECK(!b.options.exclude_icase && !b.options.follow_symlinks && !b.options.cross_mounts);
-    CHECK(b.counts.errors == 1 && b.counts.skipped[FIM_SKIP_PSEUDO_FS] == 1);
+    CHECK(b.counts.errors == 2 && b.counts.skipped[FIM_SKIP_PSEUDO_FS] == 1);
+    CHECK(b.counts.ok == 4 && b.counts.hashed == 2 && b.counts.extended == 0);
+    CHECK(b.counts.types[FIM_COUNT_REGULAR] == 4 && b.counts.types[FIM_COUNT_OTHER] == 1);
+    CHECK(b.options.exclude_file_count == 2);
+    CHECK_STR(b.options.exclude_files[1], "b.fim.sig");
 
     const fim_entry *file = &b.entries[1];
     CHECK_STR(file->path, "a-b");
@@ -127,10 +137,14 @@ static void test_fields(void) {
     CHECK(file->has_nlink && file->nlink == 1 && !file->has_win_attrs && file->owner_sid == NULL);
     CHECK_STR(file->hash, "sha256:" HEX64);
     CHECK(b.entries[2].status == FIM_ENTRY_ERROR && b.entries[2].error == FIM_ERR_PERMISSION);
-    CHECK(b.entries[3].mtime_ns == -5);
-    CHECK_STR(b.entries[3].link_target, "\xFF");
-    CHECK_STR(b.entries[4].path, "report\xFF");
-    CHECK(b.entries[5].status == FIM_ENTRY_SKIPPED && b.entries[5].reason == FIM_SKIP_PSEUDO_FS);
+    CHECK(!b.entries[2].has_size && !b.entries[2].has_mode);
+    const fim_entry *denied = &b.entries[3];
+    CHECK(denied->status == FIM_ENTRY_ERROR && denied->has_size && denied->size == 9);
+    CHECK(denied->mode == 0600 && denied->uid == 3 && denied->gid == 4 && denied->nlink == 1);
+    CHECK(b.entries[4].mtime_ns == -5);
+    CHECK_STR(b.entries[4].link_target, "\xFF");
+    CHECK_STR(b.entries[5].path, "report\xFF");
+    CHECK(b.entries[6].status == FIM_ENTRY_SKIPPED && b.entries[6].reason == FIM_SKIP_PSEUDO_FS);
     fim_baseline_free(&b);
 
     CHECK(parse(windows_text, &b, &error) == FIM_OK);
@@ -200,10 +214,35 @@ static void test_header(void) {
     refuse("*.log", "!a", "invalid exclusion pattern", 0);
     refuse("\"*.log\"", "1", "invalid exclusion pattern", 0);
 
-    refuse("\"regular\":2", "\"regular\":3", "\"counts\" does not match the entries", 0);
-    refuse("\"pseudo_filesystem\":1", "\"pseudo_filesystem\":0",
-           "\"counts\" does not match the entries", 0);
-    refuse("\"error\":1,", "", "a count is missing or not a number", 0);
+    const char *files = "invalid path in \"exclude_files\"";
+    refuse("\"exclude_files\":[\"b.fim\",\"b.fim.sig\"],", "", "\"exclude_files\" must be a list",
+           0);
+    refuse("\"b.fim\"", "\"/b.fim\"", files, 0);
+    refuse("\"b.fim\"", "\"../b.fim\"", files, 0);
+    refuse("\"b.fim\"", "\"b\\u0000\"", files, 0);
+    refuse("\"b.fim\"", "1", files, 0);
+    check(windows_text, "\"exclude_files\":[]", "\"exclude_files\":[\"a\\\\b\"]", files, 0);
+
+    static const char *const wrong[][2] = {
+        {"\"regular\":4", "\"regular\":5"},
+        {"\"directory\":1", "\"directory\":0"},
+        {"\"symlink\":1", "\"symlink\":18446744073709551615"},
+        {"\"other\":1", "\"other\":0"},
+        {"\"regular\":4,\"directory\":1", "\"regular\":3,\"directory\":2"}, /* the same sum */
+        {"\"ok\":4", "\"ok\":5"},
+        {"\"error\":2", "\"error\":1"},
+        {"\"ok\":4,\"error\":2", "\"ok\":5,\"error\":1"},
+        {"\"pseudo_filesystem\":1", "\"pseudo_filesystem\":0"},
+        {"\"cloud_placeholder\":0,\"pseudo_filesystem\":1",
+         "\"cloud_placeholder\":1,\"pseudo_filesystem\":0"},
+    };
+    for (size_t i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
+        refuse(wrong[i][0], wrong[i][1], "\"counts\" does not match the entries", 0);
+    }
+    refuse("\"error\":2,", "", "a count is missing or not a number", 0);
+    refuse("\"ok\":4", "\"ok\":-4", "a count is missing or not a number", 0);
+    refuse(",\"other\":1", "", "a count is missing or not a number", 0);
+    refuse("\"other\":1", "\"other\":1,\"fifo\":0", "unknown field", 0);
     refuse("\"cloud_placeholder\":0,", "", "a count is missing or not a number", 0);
     refuse("\"cloud_placeholder\":0", "\"other\":0", "unknown field", 0);
     refuse("\"scan_complete\":false", "\"scan_complete\":true",
@@ -221,12 +260,12 @@ static void test_paths(void) {
     refuse("\"path\":\"a\",", "", "invalid path", 1);
     refuse("\"path\":\"a\"", "\"path\":\"a\",\"path_b64\":\"/w==\"", "invalid path", 1);
     refuse("\"path\":\"a\"", "\"path\":\"a\",\"path_display\":\"a\"", "invalid path", 1);
-    refuse("cmVwb3J0/w==", "cmVwb3J0/x==", "invalid path", 5); /* stray bits */
-    refuse("cmVwb3J0/w==", "cmVwb3J0/w", "invalid path", 5);
-    refuse("cmVwb3J0/w==", "cmVwb3J0", "invalid path", 5); /* plain text */
-    refuse("cmVwb3J0/w==", "Li4v/w==", "invalid path", 5); /* "../\xFF" */
-    refuse("cmVwb3J0/w==", "AP8=", "invalid path", 5);     /* a NUL */
-    refuse("report\xEF\xBF\xBD", "innocent", "invalid path", 5);
+    refuse("cmVwb3J0/w==", "cmVwb3J0/x==", "invalid path", 6); /* stray bits */
+    refuse("cmVwb3J0/w==", "cmVwb3J0/w", "invalid path", 6);
+    refuse("cmVwb3J0/w==", "cmVwb3J0", "invalid path", 6); /* plain text */
+    refuse("cmVwb3J0/w==", "Li4v/w==", "invalid path", 6); /* "../\xFF" */
+    refuse("cmVwb3J0/w==", "AP8=", "invalid path", 6);     /* a NUL */
+    refuse("report\xEF\xBF\xBD", "innocent", "invalid path", 6);
     refuse_windows("\"path\":\"Cloud\"", "\"path\":\"C:x\"", "invalid path", 1);
     refuse_windows("\"path\":\"Cloud\"", "\"path\":\"a\\\\b\"", "invalid path", 1);
     refuse_windows("YQAA2A==", "YQAA", "invalid path", 2); /* an odd number of bytes */
@@ -244,15 +283,22 @@ static void test_entries(void) {
     refuse("\"status\":\"ok\",\"mode\"", "\"mode\"", "unknown or missing \"status\"", 1);
     refuse("\"status\":\"ok\"", "\"status\":\"ok\",\"error\":\"EIO\"",
            "an entry with status \"ok\" has an error or a reason", 1);
-    refuse("\"status\":\"ok\"", "\"status\":\"ok\",\"xattr\":{}", "unknown field", 1);
+    refuse("\"status\":\"ok\"", "\"status\":\"ok\",\"acl\":{}", "unknown field", 1);
 
     refuse("\"EACCES\"", "\"EWHAT\"", "unknown or missing \"error\"", 3);
-    refuse("\"EACCES\"", "\"EACCES\",\"size\":1", "an error has fields that it cannot have", 3);
+    refuse("\"EACCES\"", "\"EACCES\",\"size\":1", "an entry of type \"unknown\" has metadata", 3);
+    const char *field = "an error has fields that it cannot have";
+    refuse("\"size\":9", "\"size\":9,\"hash\":\"sha256:" HEX64 "\"", field, 4);
+    refuse("\"size\":9", "\"size\":9,\"link_target\":\"a\"", field, 4);
+    refuse("\"size\":9", "\"size\":9,\"streams\":[]", field, 4);
+    refuse("\"size\":9", "\"size\":9,\"reason\":\"pseudo_filesystem\"", field, 4);
+    refuse("\"size\":9", "\"size\":\"9\"", "invalid \"size\"", 4);
+    check(linux_text, "\"size\":9,", "", NULL, 0);
     refuse("\"reason\":\"pseudo_filesystem\"", "\"reason\":\"tired\"",
-           "unknown or missing \"reason\"", 6);
-    refuse(",\"reason\":\"pseudo_filesystem\"", "", "unknown or missing \"reason\"", 6);
-    refuse("\"size\":0", "\"hash\":\"sha256:" HEX64 "\"", "a skipped entry has a hash", 6);
-    refuse("\"size\":0", "\"nlink\":1", "a skipped entry has fields that it cannot have", 6);
+           "unknown or missing \"reason\"", 7);
+    refuse(",\"reason\":\"pseudo_filesystem\"", "", "unknown or missing \"reason\"", 7);
+    refuse("\"size\":0", "\"hash\":\"sha256:" HEX64 "\"", "a skipped entry has a hash", 7);
+    refuse("\"size\":0", "\"nlink\":1", "a skipped entry has fields that it cannot have", 7);
     check(linux_text, "\"size\":0", "\"size\":0,\"mtime_ns\":1", NULL, 0);
 
     refuse("\"size\":221", "\"size\":-1", "invalid \"size\"", 2);
@@ -271,14 +317,72 @@ static void test_entries(void) {
                    "invalid \"win_attrs\"", 2);
     refuse_windows("[\"readonly\",\"system\"]", "[\"system\",\"system\"]", "invalid \"win_attrs\"",
                    2);
-    refuse("\"link_target_b64\":\"/w==\"", "\"link_target\":\"\"", "invalid link target", 4);
+    refuse("\"link_target_b64\":\"/w==\"", "\"link_target\":\"\"", "invalid link target", 5);
 
     const char *hash = "invalid hash, or one that does not belong here";
     refuse(",\"hash\":\"sha256:" HEX64 "\"", "", "a file has no hash", 2);
     refuse("sha256:e3", "sha256:E3", hash, 2);
     refuse("sha256:e3", "sha256:3", hash, 2);
     refuse("sha256:e3", "sha512:e3", hash, 2);
-    refuse("\"link_target_b64\":\"/w==\"", "\"hash\":\"sha256:" HEX64 "\"", hash, 4);
+    refuse("\"link_target_b64\":\"/w==\"", "\"hash\":\"sha256:" HEX64 "\"", hash, 5);
+}
+
+/* The fields of Milestone 5 are checked already, although nothing writes them yet. */
+static void test_extended(void) {
+#define XATTR(value) "\"status\":\"ok\",\"xattr\":" value ",\"mode\""
+#define CAPABILITY(text) XATTR("{\"security.capability\":" text "}")
+    const char *from = "\"status\":\"ok\",\"mode\"";
+    check(linux_text, from, XATTR("{}"), NULL, 0);
+    check(linux_text, from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAAAAAAAAA=\""), NULL,
+          0);                                                            /* revision 2 */
+    check(linux_text, "\"size\":9", "\"size\":9,\"xattr\":{}", NULL, 0); /* an error */
+    const char *invalid = "invalid \"security.capability\"";
+    refuse(from, CAPABILITY("\"\""), invalid, 1);
+    refuse(from, CAPABILITY("1"), invalid, 1);
+    refuse(from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAAAAAAAAA\""), invalid, 1);
+    refuse(from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAA\""), invalid, 1);         /* too short */
+    refuse(from, CAPABILITY("\"AQAABAAEAAAAAAAAAAAAAAAAAAA=\""), invalid, 1); /* revision 4 */
+    refuse(from, XATTR("{\"user.note\":\"AA==\"}"), "unknown field", 1);
+    refuse(from, XATTR("[]"), "a value that must be an object is missing or something else", 1);
+    refuse("\"size\":0", "\"xattr\":{}", "a skipped entry has fields that it cannot have", 7);
+    refuse_windows("\"owner_sid\"", "\"xattr\":{},\"owner_sid\"",
+                   "only a baseline from Linux can have \"xattr\"", 2);
+
+#define STREAMS(list) "\"streams\":[" list "],\"owner_sid\""
+#define STREAM(name) "{" name ",\"size\":26,\"hash\":\"sha256:" HEX64 "\"}"
+    from = "\"owner_sid\"";
+    check(windows_text, from, STREAMS(""), NULL, 0);
+    check(windows_text, from,
+          STREAMS(STREAM("\"name\":\"Zone.Identifier\"") "," STREAM("\"name\":\"a\"") "," STREAM(
+              "\"name_b64\":\"YgAA2A==\"")),
+          NULL, 0);
+    const char *name = "invalid or missing \"name\" of a stream";
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"\"")), name, 2);
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"a:$DATA\"")), name, 2);
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"a/b\"")), name, 2);
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"a\",\"name_b64\":\"YgAA2A==\"")), name, 2);
+    const char *order = "duplicate stream, or streams out of order";
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"a\"") "," STREAM("\"name\":\"a\"")), order, 2);
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"b\"") "," STREAM("\"name\":\"a\"")), order, 2);
+    refuse_windows(from, STREAMS(STREAM("\"name\":\"a\",\"date\":1")), "unknown field", 2);
+    const char *content = "invalid or missing \"size\" or \"hash\" of a stream";
+    refuse_windows(from, STREAMS("{\"name\":\"a\",\"size\":1}"), content, 2);
+    refuse_windows(from, STREAMS("{\"name\":\"a\",\"hash\":\"sha256:" HEX64 "\"}"), content, 2);
+    refuse_windows(from, STREAMS("{\"name\":\"a\",\"size\":1,\"hash\":\"sha512:" HEX64 "\"}"),
+                   content, 2);
+    const char *place = "invalid \"streams\", or one that does not belong here";
+    refuse("\"status\":\"ok\"", "\"status\":\"ok\",\"streams\":[]", place, 1);
+    refuse_windows(from, "\"streams\":{},\"owner_sid\"", place, 2);
+    refuse_windows("\"reason\":\"cloud_placeholder\"",
+                   "\"reason\":\"cloud_placeholder\",\"streams\":[]",
+                   "a skipped entry has fields that it cannot have", 1);
+
+    char *text = replace(windows_text, from, STREAMS(""));
+    fim_baseline baseline;
+    fim_baseline_error error;
+    CHECK(parse(text, &baseline, &error) == FIM_OK && baseline.counts.extended == 1);
+    fim_baseline_free(&baseline);
+    free(text);
 }
 
 /* What is written must be read back as the same thing, so writing it again gives the same text. */
@@ -345,6 +449,7 @@ int main(void) {
     test_header();
     test_paths();
     test_entries();
+    test_extended();
     check_round_trip(linux_text);
     check_round_trip(windows_text);
     test_helpers();
