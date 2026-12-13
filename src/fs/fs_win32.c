@@ -986,6 +986,11 @@ fim_platform fim_fs_platform(void) {
     return FIM_PLATFORM_WINDOWS;
 }
 
+const char *const *fim_fs_xattr_names(size_t *count) {
+    *count = 0;
+    return NULL;
+}
+
 fim_status fim_fs_host_name(char **name) {
     *name = NULL;
     wchar_t buffer[256];

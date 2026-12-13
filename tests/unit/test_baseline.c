@@ -10,12 +10,13 @@
 #define HEX64 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 static const char linux_text[] =
-    "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.1.0\","
+    "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.3.0\","
     "\"id\":\"4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c\",\"created\":\"2026-12-12T21:00:00Z\","
     "\"host\":\"web-01\",\"platform\":\"linux\",\"root\":\"/etc\",\"algorithm\":\"sha256\","
     "\"options\":{\"exclude\":[\"*.log\"],\"exclude_files\":[\"b.fim\",\"b.fim.sig\"],\"exclude_"
     "icase\":false,\"follow_symlinks\":false,"
-    "\"cross_mounts\":false,\"include_offline\":true,\"max_depth\":3},"
+    "\"cross_mounts\":false,\"include_offline\":true,\"max_depth\":3,"
+    "\"xattr_names\":[\"security.capability\",\"user.note\"]},"
     "\"scan_complete\":false,"
     "\"counts\":{\"types\":{\"regular\":4,\"directory\":1,\"symlink\":1,\"other\":1},"
     "\"status\":{\"ok\":4,\"error\":2,"
@@ -38,12 +39,13 @@ static const char linux_text[] =
     "]}";
 
 static const char windows_text[] =
-    "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.1.0\","
+    "{\"format\":\"fim-baseline\",\"version\":1,\"fim_version\":\"0.3.0\","
     "\"id\":\"4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c\",\"created\":\"2026-12-12T21:00:00Z\","
     "\"host\":\"PC\",\"platform\":\"windows\",\"root\":\"C:\\\\Data\",\"algorithm\":\"sha256\","
     "\"options\":{\"exclude\":[],\"exclude_files\":[],\"exclude_icase\":true,\"follow_symlinks\":"
     "false,"
-    "\"cross_mounts\":false,\"include_offline\":false,\"max_depth\":null},"
+    "\"cross_mounts\":false,\"include_offline\":false,\"max_depth\":null,"
+    "\"xattr_names\":[]},"
     "\"scan_complete\":true,"
     "\"counts\":{\"types\":{\"regular\":2,\"directory\":0,\"symlink\":0,\"other\":0},"
     "\"status\":{\"ok\":1,\"error\":0,"
@@ -124,7 +126,7 @@ static void test_fields(void) {
     CHECK(b.options.exclude_count == 1 && b.options.max_depth == 3 && b.options.include_offline);
     CHECK(!b.options.exclude_icase && !b.options.follow_symlinks && !b.options.cross_mounts);
     CHECK(b.counts.errors == 2 && b.counts.skipped[FIM_SKIP_PSEUDO_FS] == 1);
-    CHECK(b.counts.ok == 4 && b.counts.hashed == 2 && b.counts.extended == 0);
+    CHECK(b.counts.ok == 4 && b.counts.hashed == 2 && b.counts.with_streams == 0);
     CHECK(b.counts.types[FIM_COUNT_REGULAR] == 4 && b.counts.types[FIM_COUNT_OTHER] == 1);
     CHECK(b.options.exclude_file_count == 2);
     CHECK_STR(b.options.exclude_files[1], "b.fim.sig");
@@ -327,30 +329,69 @@ static void test_entries(void) {
     refuse("\"link_target_b64\":\"/w==\"", "\"hash\":\"sha256:" HEX64 "\"", hash, 5);
 }
 
-/* The fields of Milestone 5 are checked already, although nothing writes them yet. */
-static void test_extended(void) {
+static void test_xattr(void) {
 #define XATTR(value) "\"status\":\"ok\",\"xattr\":" value ",\"mode\""
-#define CAPABILITY(text) XATTR("{\"security.capability\":" text "}")
     const char *from = "\"status\":\"ok\",\"mode\"";
     check(linux_text, from, XATTR("{}"), NULL, 0);
-    check(linux_text, from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAAAAAAAAA=\""), NULL,
-          0);                                                            /* revision 2 */
-    check(linux_text, "\"size\":9", "\"size\":9,\"xattr\":{}", NULL, 0); /* an error */
-    const char *invalid = "invalid \"security.capability\"";
-    refuse(from, CAPABILITY("\"\""), invalid, 1);
-    refuse(from, CAPABILITY("1"), invalid, 1);
-    refuse(from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAAAAAAAAA\""), invalid, 1);
-    refuse(from, CAPABILITY("\"AQAAAgAEAAAAAAAAAAAA\""), invalid, 1);         /* too short */
-    refuse(from, CAPABILITY("\"AQAABAAEAAAAAAAAAAAAAAAAAAA=\""), invalid, 1); /* revision 4 */
-    refuse(from, XATTR("{\"user.note\":\"AA==\"}"), "unknown field", 1);
-    refuse(from, XATTR("[]"), "a value that must be an object is missing or something else", 1);
+    check(linux_text, from, XATTR("{\"user.note\":\"\"}"), NULL, 0); /* set, but empty */
+    check(linux_text, from, XATTR("{\"security.capability\":\"/w==\",\"user.note\":\"AA==\"}"),
+          NULL, 0);
+    const char *mismatch = "\"xattr\" does not match \"xattr_names\"";
+    refuse(from, XATTR("{\"user.other\":\"AA==\"}"), mismatch, 1);
+    refuse(from, XATTR("{\"\":\"AA==\"}"), mismatch, 1);
+    refuse(from, XATTR("{\"user.note\\u0000\":\"AA==\"}"), mismatch, 1);
+    refuse(from, XATTR("{\"user.note\":\"AA==\",\"user.note\":\"AA==\"}"), mismatch, 1);
+    refuse(from, XATTR("{\"user.note\":\"AA==\",\"security.capability\":\"AA==\"}"), mismatch, 1);
+    refuse(from, XATTR("[]"), "\"xattr\" must be an object", 1);
+    const char *value = "invalid value in \"xattr\"";
+    refuse(from, XATTR("{\"user.note\":1}"), value, 1);
+    refuse(from, XATTR("{\"user.note\":\"AA\"}"), value, 1);
+    refuse(from, XATTR("{\"user.note\":\"AB==\"}"), value, 1); /* stray bits */
+    refuse(from, XATTR("{\"user.note\":\"AA==\\u0000\"}"), value, 1);
+    refuse("\"size\":9", "\"size\":9,\"xattr\":{}", "an error has fields that it cannot have", 4);
     refuse("\"size\":0", "\"xattr\":{}", "a skipped entry has fields that it cannot have", 7);
     refuse_windows("\"owner_sid\"", "\"xattr\":{},\"owner_sid\"",
-                   "only a baseline from Linux can have \"xattr\"", 2);
+                   "\"xattr\" without \"xattr_names\"", 2);
 
+    const char *name = "invalid name in \"xattr_names\", or names out of order";
+    const char *list = "\"security.capability\",\"user.note\"";
+    refuse(list, "\"\"", name, 0);
+    refuse(list, "1", name, 0);
+    refuse(list, "\"a\\u0000b\"", name, 0);
+    refuse(list, "\"b\",\"a\"", name, 0);
+    refuse(list, "\"a\",\"a\"", name, 0);
+    refuse(",\"xattr_names\":[\"security.capability\",\"user.note\"]", "",
+           "\"xattr_names\" must be a list", 0);
+    char text[FIM_XATTR_NAME_MAX + 4];
+    memset(text, 'x', sizeof text);
+    text[0] = text[FIM_XATTR_NAME_MAX + 1] = '"';
+    text[FIM_XATTR_NAME_MAX + 2] = '\0';
+    check(linux_text, list, text, NULL, 0);
+    text[FIM_XATTR_NAME_MAX + 1] = 'x';
+    text[FIM_XATTR_NAME_MAX + 2] = '"';
+    text[FIM_XATTR_NAME_MAX + 3] = '\0';
+    refuse(list, text, name, 0);
+
+    char *changed = replace(linux_text, from, XATTR("{\"user.note\":\"AA==\"}"));
+    fim_baseline baseline;
+    fim_baseline_error error;
+    CHECK(parse(changed, &baseline, &error) == FIM_OK);
+    CHECK(baseline.options.xattr_name_count == 2 && baseline.entries[0].xattr_count == 1);
+    CHECK(baseline.entries[0].has_xattrs && !baseline.entries[1].has_xattrs);
+    char *written;
+    size_t size;
+    CHECK(fim_baseline_write(&baseline, &written, &size) == FIM_OK);
+    CHECK(strstr(written, "\"user.note\": \"AA==\"") != NULL);
+    free(written);
+    fim_baseline_free(&baseline);
+    free(changed);
+}
+
+/* This field of Milestone 5 is checked already, although nothing writes it yet. */
+static void test_streams(void) {
 #define STREAMS(list) "\"streams\":[" list "],\"owner_sid\""
 #define STREAM(name) "{" name ",\"size\":26,\"hash\":\"sha256:" HEX64 "\"}"
-    from = "\"owner_sid\"";
+    const char *from = "\"owner_sid\"";
     check(windows_text, from, STREAMS(""), NULL, 0);
     check(windows_text, from,
           STREAMS(STREAM("\"name\":\"Zone.Identifier\"") "," STREAM("\"name\":\"a\"") "," STREAM(
@@ -380,7 +421,7 @@ static void test_extended(void) {
     char *text = replace(windows_text, from, STREAMS(""));
     fim_baseline baseline;
     fim_baseline_error error;
-    CHECK(parse(text, &baseline, &error) == FIM_OK && baseline.counts.extended == 1);
+    CHECK(parse(text, &baseline, &error) == FIM_OK && baseline.counts.with_streams == 1);
     fim_baseline_free(&baseline);
     free(text);
 }
@@ -449,7 +490,8 @@ int main(void) {
     test_header();
     test_paths();
     test_entries();
-    test_extended();
+    test_xattr();
+    test_streams();
     check_round_trip(linux_text);
     check_round_trip(windows_text);
     test_helpers();

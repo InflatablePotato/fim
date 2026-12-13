@@ -1,5 +1,7 @@
 """Tests of init, scan and info. CliTest in test_cli.py inherits them, with its helpers."""
 
+import base64
+import errno
 import hashlib
 import json
 import os
@@ -21,6 +23,7 @@ WINDOWS = os.name == "nt"
 LINUX = sys.platform.startswith("linux")
 MACOS = sys.platform == "darwin"
 PLATFORM = "windows" if WINDOWS else "macos" if MACOS else "linux"
+XATTR_NAMES = ["security.capability"] if LINUX else []
 NO_DIGEST = "No baseline digest: {} (error {}, placeholder {}, pseudo-filesystem {})\n"
 
 
@@ -95,6 +98,8 @@ class BaselineCases:
         self.assertEqual(self.files_here(), ["base.fim", "root"])  # no temporary file
         self.assertEqual(baseline["root"], self.path("root"))
         self.assertEqual(baseline["platform"], PLATFORM)
+        _, version, _ = self.run_fim("--version")
+        self.assertIn(baseline["fim_version"], version)
         self.assertIs(baseline["scan_complete"], True)
         self.assertEqual(
             baseline["counts"],
@@ -137,6 +142,9 @@ class BaselineCases:
             self.check_metadata(entry, "root/" + path)
         entry = self.entries()["dir/file"]
         self.assertEqual((entry["hash"], entry["size"]), (sha256(b"content"), 7))
+        # Looked for and not set. The field is absent where FIM does not look.
+        self.assertEqual(entry.get("xattr"), {} if LINUX else None)
+        self.assertNotIn("xattr", self.entries()["dir"])
 
     def test_differences(self):
         self.make_tree()
@@ -214,6 +222,7 @@ class BaselineCases:
             "cross_mounts": False,
             "include_offline": False,
             "max_depth": None,
+            "xattr_names": XATTR_NAMES,
         }
         options.update(expected)
         self.init(*args, "--force")
@@ -314,6 +323,7 @@ class BaselineCases:
         self.assertEqual((entry["type"], entry["size"]), ("regular", 6))
         self.assertEqual((entry["status"], entry["error"]), ("error", "EACCES"))
         self.assertNotIn("hash", entry)
+        self.assertNotIn("xattr", entry)
         self.assertEqual(self.load()["counts"]["types"]["regular"], 4)
         self.assertEqual(self.load()["counts"]["status"]["error"], 1)
         _, stdout, _ = self.run_fim("info", "base.fim")
@@ -811,20 +821,93 @@ class BaselineCases:
         self.save(baseline)
         self.check_bad_baseline("edited.fim", message)
 
-    @unittest.skipIf(MACOS, "the format has no such field for macOS")
-    def test_fields_of_later_versions(self):
+    # Extended attributes
+
+    def test_other_xattr_names(self):
+        """Only names that both lists have are compared, so a scan is incomplete."""
+        self.make_tree()
+        self.init()
+        baseline = self.load()
+        baseline["options"]["xattr_names"] = sorted([*XATTR_NAMES, "user.note"])
+        self.save(baseline)
+        here = ", ".join(XATTR_NAMES)
+        stdout = self.scan([], 3, baseline="edited.fim")
+        self.assertIn(
+            f"\nExtended attributes differ: baseline {here + ', ' if here else ''}user.note; "
+            f"this scan {here or 'none'}. Only names in both were compared.\n",
+            stdout,
+        )
+        entry = next(entry for entry in baseline["files"] if entry["path"] == "dir-x")
+        entry["xattr"] = {"user.note": "AA=="}  # not in both, so not a difference
+        self.save(baseline)
+        self.scan([], 3, baseline="edited.fim")
+        if LINUX:
+            entry["xattr"] = {"security.capability": "AA=="}
+            self.save(baseline)
+            self.scan(["[META] dir-x (security.capability)"], 3, baseline="edited.fim")
+            baseline["options"]["xattr_names"] = []
+            for entry in baseline["files"]:
+                entry.pop("xattr", None)
+            self.save(baseline)
+            stdout = self.scan([], 3, baseline="edited.fim")
+            self.assertIn("\nExtended attributes differ: baseline none; this scan ", stdout)
+
+    def sudo(self, *command):
+        self.run_tool("sudo", "-n", *command)
+
+    def require_sudo(self):
+        if not LINUX or os.environ.get("FIM_TEST_SUDO") != "1":
+            self.skipTest("needs Linux, and FIM_TEST_SUDO=1 to allow the use of sudo")
+
+    def test_capabilities(self):
+        self.require_sudo()
+        self.make_tree()
+        self.write("root/tool", b"program")
+        self.sudo("setcap", "cap_net_raw+ep", self.path("root/tool"))
+        self.init()
+        value = base64.b64encode(os.getxattr(self.path("root/tool"), "security.capability"))
+        self.assertEqual(self.load()["options"]["xattr_names"], ["security.capability"])
+        self.assertEqual(self.entries()["tool"]["xattr"], {"security.capability": value.decode()})
+        self.assertEqual(self.entries()["dir-x"]["xattr"], {})
+        self.scan([], 0)
+        changed = ["[META] tool (security.capability)"]
+        self.sudo("setcap", "cap_net_admin+ep", self.path("root/tool"))
+        self.scan(changed, 1)
+        self.sudo("setcap", "-r", self.path("root/tool"))
+        self.scan(changed, 1)
+        self.sudo("setcap", "cap_net_raw+ep", self.path("root/tool"))
+        self.scan([], 0)
+        self.sudo("setcap", "cap_net_raw+ep", self.path("root/dir-x"))  # had none
+        self.scan(["[META] dir-x (security.capability)"], 1)
+
+    def test_filesystem_without_xattrs(self):
+        self.require_sudo()
+        self.make_tree()
+        self.mkdir("root/mount")
+        mount = self.path("root/mount")
+        self.sudo("mount", "-t", "ramfs", "ramfs", mount)
+        self.addCleanup(self.sudo, "umount", mount)
+        self.sudo("chown", str(os.getuid()), mount)
+        self.write("root/mount/file", b"content")
+        with self.assertRaises(OSError) as raised:  # the fixture itself must work
+            os.getxattr(self.path("root/mount/file"), "security.capability")
+        self.assertEqual(raised.exception.errno, errno.ENOTSUP)
+        self.init("--cross-mounts")
+        self.assertEqual(self.entries()["mount/file"]["hash"], sha256(b"content"))
+        self.assertNotIn("xattr", self.entries()["mount/file"])
+        self.scan([], 0)
+
+    @unittest.skipUnless(WINDOWS, "only Windows has streams")
+    def test_streams_of_later_versions(self):
         """They are valid, but this version cannot compare them, so a scan is incomplete."""
         self.make_tree()
         self.init()
         baseline = self.load()
         entry = next(entry for entry in baseline["files"] if entry["path"] == "dir-x")
-        if WINDOWS:
-            entry["streams"] = [{"name": "note", "size": 1, "hash": sha256(b"x")}]
-        else:
-            entry["xattr"] = {"security.capability": "AQAAAgAEAAAAAAAAAAAAAAAAAAA="}
+        entry["streams"] = [{"name": "note", "size": 1, "hash": sha256(b"x")}]
         self.save(baseline)
         stdout = self.scan([], 3, baseline="edited.fim")
-        self.assertIn("\nNot compared by this version: xattr or streams of 1 entries\n", stdout)
+        self.assertIn("\nNot compared by this version: streams of 1 entries\n", stdout)
         entry["acl"] = {}
         self.save(baseline)
         self.check_bad_baseline("edited.fim", "invalid baseline: entry 3: unknown field")
@@ -860,7 +943,8 @@ class BaselineCases:
         else:
             baseline.update(platform="windows", root="C:\\srv")
             extra = {"owner_sid": "S-1-5-18", "win_attrs": ["hidden"]}
-            remove = ("mode", "uid", "gid")
+            remove = ("mode", "uid", "gid", "xattr")
+            baseline["options"]["xattr_names"] = []
         for entry in baseline["files"]:
             for name in remove:
                 entry.pop(name, None)
@@ -872,7 +956,8 @@ class BaselineCases:
         self.assertEqual((code, stdout), (2, ""))
         code, stdout, stderr = self.run_fim("scan", "-b", "edited.fim", "--target", "root")
         self.assertIn("only fields that both have are compared\n", stderr)
-        self.assertEqual(code, 0, stdout)
+        self.assertNotIn("\n[", stdout)
+        self.assertEqual(code, 3 if LINUX else 0, stdout)  # only Linux collects attributes
 
     @unittest.skipUnless(WINDOWS, "only Windows opens network paths like files")
     def test_network_root_needs_target(self):

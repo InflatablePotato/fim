@@ -147,6 +147,38 @@ static fim_status parse_exclude_files(yyjson_val *list, bool windows, fim_baseli
     return FIM_OK;
 }
 
+/* Names are in strictly ascending order, so that two lists can be compared easily. */
+static fim_status parse_xattr_names(yyjson_val *list, fim_baseline_options *options,
+                                    fim_baseline_error *error) {
+    if (!yyjson_is_arr(list)) {
+        return invalid(error, "\"xattr_names\" must be a list");
+    }
+    size_t count = yyjson_arr_size(list);
+    if (count == 0) {
+        return FIM_OK;
+    }
+    options->xattr_names = calloc(count, sizeof *options->xattr_names);
+    if (options->xattr_names == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    yyjson_arr_iter iterator = yyjson_arr_iter_with(list);
+    for (yyjson_val *item = yyjson_arr_iter_next(&iterator); item != NULL;
+         item = yyjson_arr_iter_next(&iterator)) {
+        const char *name = get_text(item);
+        size_t done = options->xattr_name_count;
+        if (name == NULL || strlen(name) > FIM_XATTR_NAME_MAX ||
+            (done > 0 && strcmp(options->xattr_names[done - 1], name) >= 0)) {
+            return invalid(error, "invalid name in \"xattr_names\", or names out of order");
+        }
+        fim_status status = fim_copy_text(name, &options->xattr_names[done]);
+        if (status != FIM_OK) {
+            return status;
+        }
+        options->xattr_name_count++;
+    }
+    return FIM_OK;
+}
+
 static fim_status parse_options(yyjson_val *object, bool windows, fim_baseline_options *options,
                                 fim_baseline_error *error) {
     enum {
@@ -157,11 +189,12 @@ static fim_status parse_options(yyjson_val *object, bool windows, fim_baseline_o
         CROSS_MOUNTS,
         INCLUDE_OFFLINE,
         MAX_DEPTH,
+        XATTR_NAMES,
         N
     };
     static const char *const names[N] = {"exclude",         "exclude_files", "exclude_icase",
                                          "follow_symlinks", "cross_mounts",  "include_offline",
-                                         "max_depth"};
+                                         "max_depth",       "xattr_names"};
     yyjson_val *values[N];
     fim_status status = get_members(object, names, N, values, error);
     if (status != FIM_OK) {
@@ -183,8 +216,10 @@ static fim_status parse_options(yyjson_val *object, bool windows, fim_baseline_o
         options->max_depth = (uint32_t)depth;
     }
     status = parse_exclude(values[EXCLUDE], options, error);
-    return status == FIM_OK ? parse_exclude_files(values[EXCLUDE_FILES], windows, options, error)
-                            : status;
+    if (status == FIM_OK) {
+        status = parse_exclude_files(values[EXCLUDE_FILES], windows, options, error);
+    }
+    return status == FIM_OK ? parse_xattr_names(values[XATTR_NAMES], options, error) : status;
 }
 
 /* Gets one number for each name. All must be there. */
@@ -266,8 +301,8 @@ enum {
     ENTRY_GID,
     ENTRY_OWNER_SID,
     ENTRY_NLINK,
-    ENTRY_WIN_ATTRS,
-    ENTRY_XATTR, /* the last one that is metadata */
+    ENTRY_WIN_ATTRS, /* the last one that an error can have */
+    ENTRY_XATTR,
     ENTRY_LINK_TARGET,
     ENTRY_LINK_TARGET_B64,
     ENTRY_HASH,
@@ -465,10 +500,10 @@ static fim_status parse_status(yyjson_val **values, fim_entry *entry, fim_baseli
         if (failure == NULL || !fim_error_from_name(failure, &entry->error)) {
             return invalid(error, "unknown or missing \"error\"");
         }
-        if (values[ENTRY_REASON] != NULL || has_any(values, ENTRY_LINK_TARGET, ENTRY_STREAMS)) {
+        if (values[ENTRY_REASON] != NULL || has_any(values, ENTRY_XATTR, ENTRY_STREAMS)) {
             return invalid(error, "an error has fields that it cannot have");
         }
-        if (entry->type == FIM_TYPE_UNKNOWN && has_any(values, ENTRY_SIZE, ENTRY_XATTR)) {
+        if (entry->type == FIM_TYPE_UNKNOWN && has_any(values, ENTRY_SIZE, ENTRY_WIN_ATTRS)) {
             return invalid(error, "an entry of type \"unknown\" has metadata");
         }
         return FIM_OK;
@@ -513,44 +548,68 @@ static fim_status parse_hash(yyjson_val *value, fim_algorithm algorithm, fim_ent
     return fim_copy_text(hash, &entry->hash);
 }
 
-/*
- * Checks a Linux file capability as the kernel stores it: a little-endian number with the revision
- * in its highest byte and one flag in its lowest bit, then data whose size the revision decides.
- */
-static bool is_capability(const unsigned char *data, size_t size) {
-    static const size_t sizes[] = {12, 20, 24}; /* revisions 1 to 3 */
-    if (size < 4) {
-        return false;
+/* Reads one attribute. Nothing is known about the meaning of the value, so any bytes are valid. */
+static fim_status parse_xattr_value(yyjson_val *key, yyjson_val *value, fim_xattr *xattr,
+                                    fim_baseline_error *error) {
+    const char *text = yyjson_get_str(value); /* empty if the attribute is */
+    unsigned char *data = NULL;
+    size_t size;
+    fim_status status = text == NULL || strlen(text) != yyjson_get_len(value)
+                            ? FIM_ERR_USAGE
+                            : fim_base64_decode(text, &data, &size);
+    free(data); /* only compared, for which the base64 is enough */
+    if (status == FIM_OK) {
+        status = fim_copy_text(yyjson_get_str(key), &xattr->name);
     }
-    unsigned revision = data[3];
-    return revision >= 1 && revision <= 3 && size == sizes[revision - 1] && data[0] <= 1 &&
-           data[1] == 0 && data[2] == 0;
+    if (status == FIM_OK) {
+        status = fim_copy_text(text, &xattr->value);
+    }
+    return status == FIM_ERR_USAGE ? invalid(error, "invalid value in \"xattr\"") : status;
 }
 
-/* An empty object means that the attribute was looked for and is not set. */
-static fim_status parse_xattr(yyjson_val *object, fim_platform platform, fim_entry *entry,
-                              fim_baseline_error *error) {
-    static const char *const names[] = {"security.capability"};
+/* An empty object means that the attributes were looked for and none is set. */
+static fim_status parse_xattr(yyjson_val *object, const fim_baseline_options *options,
+                              fim_entry *entry, fim_baseline_error *error) {
     if (object == NULL) {
         return FIM_OK;
     }
-    if (platform != FIM_PLATFORM_LINUX) {
-        return invalid(error, "only a baseline from Linux can have \"xattr\"");
+    if (!yyjson_is_obj(object)) {
+        return invalid(error, "\"xattr\" must be an object");
     }
-    yyjson_val *value;
-    fim_status status = get_members(object, names, 1, &value, error);
-    if (status == FIM_OK && value != NULL) {
-        const char *text = get_text(value);
-        unsigned char *data = NULL;
-        size_t size = 0;
-        status = text == NULL ? FIM_ERR_USAGE : fim_base64_decode(text, &data, &size);
-        if (status == FIM_ERR_USAGE || (status == FIM_OK && !is_capability(data, size))) {
-            status = invalid(error, "invalid \"security.capability\"");
+    if (options->xattr_name_count == 0) {
+        return invalid(error, "\"xattr\" without \"xattr_names\"");
+    }
+    entry->has_xattrs = true;
+    size_t count = yyjson_obj_size(object);
+    if (count == 0) {
+        return FIM_OK;
+    }
+    if (count > options->xattr_name_count) {
+        return invalid(error, "\"xattr\" does not match \"xattr_names\"");
+    }
+    entry->xattrs = calloc(count, sizeof *entry->xattrs);
+    if (entry->xattrs == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    /* Both are in ascending order, so each search goes on after the last name that was found. */
+    size_t next = 0;
+    yyjson_obj_iter iterator = yyjson_obj_iter_with(object);
+    for (yyjson_val *key = yyjson_obj_iter_next(&iterator); key != NULL;
+         key = yyjson_obj_iter_next(&iterator)) {
+        while (next < options->xattr_name_count &&
+               !yyjson_equals_str(key, options->xattr_names[next])) {
+            next++;
         }
-        free(data);
+        if (next++ == options->xattr_name_count) {
+            return invalid(error, "\"xattr\" does not match \"xattr_names\"");
+        }
+        fim_status status = parse_xattr_value(key, yyjson_obj_iter_get_val(key),
+                                              &entry->xattrs[entry->xattr_count++], error);
+        if (status != FIM_OK) {
+            return status;
+        }
     }
-    entry->has_extended = true;
-    return status;
+    return FIM_OK;
 }
 
 /* The name without the ":" and ":$DATA" around it. Windows allows 255 UTF-16 units. */
@@ -617,7 +676,7 @@ static fim_status parse_streams(yyjson_val *list, const fim_baseline *baseline, 
         status = parse_stream(item, baseline->algorithm, &previous, error);
     }
     free(previous);
-    entry->has_extended = true;
+    entry->has_streams = true;
     return status;
 }
 
@@ -652,7 +711,7 @@ static fim_status parse_entry(yyjson_val *object, const fim_baseline *baseline, 
         status = parse_hash(values[ENTRY_HASH], baseline->algorithm, entry, error);
     }
     if (status == FIM_OK) {
-        status = parse_xattr(values[ENTRY_XATTR], baseline->platform, entry, error);
+        status = parse_xattr(values[ENTRY_XATTR], &baseline->options, entry, error);
     }
     if (status == FIM_OK) {
         status = parse_streams(values[ENTRY_STREAMS], baseline, entry, error);

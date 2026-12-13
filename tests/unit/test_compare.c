@@ -34,6 +34,10 @@ static bool content_was_read;
 static fim_platform scanned_platform;
 static const char *patterns[4];
 static size_t pattern_count;
+static const char *baseline_names[4]; /* attributes that each side collected */
+static size_t baseline_name_count;
+static const char *scan_names[4];
+static size_t scan_name_count;
 static uint64_t pattern_hits[4];
 static fim_compare_totals totals;
 
@@ -63,6 +67,17 @@ static fim_entry copy_entry(const object *from) {
     entry.hash = copy(from->entry.hash);
     entry.link_target = copy(from->entry.link_target);
     entry.owner_sid = copy(from->entry.owner_sid);
+    entry.xattrs = NULL;
+    if (entry.xattr_count > 0) {
+        entry.xattrs = calloc(entry.xattr_count, sizeof *entry.xattrs);
+        if (entry.xattrs == NULL) {
+            exit(1);
+        }
+    }
+    for (size_t i = 0; i < entry.xattr_count; i++) {
+        entry.xattrs[i].name = copy(from->entry.xattrs[i].name);
+        entry.xattrs[i].value = copy(from->entry.xattrs[i].value);
+    }
     return entry;
 }
 
@@ -78,6 +93,15 @@ static fim_status record(void *context, bool read_content, fim_entry *entry) {
 
 static void compare(const object *old, size_t old_count, object *now, size_t now_count) {
     fim_baseline baseline = {.platform = FIM_PLATFORM_LINUX};
+    if (baseline_name_count > 0) {
+        baseline.options.xattr_names = calloc(baseline_name_count, sizeof(char *));
+        if (baseline.options.xattr_names == NULL) {
+            exit(1);
+        }
+    }
+    for (size_t i = 0; i < baseline_name_count; i++) {
+        baseline.options.xattr_names[baseline.options.xattr_name_count++] = copy(baseline_names[i]);
+    }
     for (size_t i = 0; i < old_count; i++) {
         fim_entry entry = copy_entry(&old[i]);
         CHECK(fim_baseline_append(&baseline, &entry) == FIM_OK);
@@ -87,6 +111,8 @@ static void compare(const object *old, size_t old_count, object *now, size_t now
     content_was_read = false;
     fim_compare_options options = {.baseline = &baseline,
                                    .platform = scanned_platform,
+                                   .xattr_names = scan_names,
+                                   .xattr_name_count = scan_name_count,
                                    .patterns = patterns,
                                    .pattern_count = pattern_count,
                                    .handler = handle_result};
@@ -249,12 +275,59 @@ static void test_error_metadata(void) {
 }
 
 /* Such a baseline is from a later version. What is not compared must not look like a success. */
-static void test_extended(void) {
+static void test_streams(void) {
     fim_entry a = FILE_OK(hash_a);
-    a.has_extended = true;
+    a.has_streams = true;
     const fim_entry now = FILE_OK(hash_a);
     check(&a, &now, "", 3);
     CHECK(!totals.differences);
+}
+
+static void test_xattrs(void) {
+    char a[] = "a";
+    char b[] = "b";
+    char first[] = "AA==";
+    char second[] = "/w==";
+    fim_xattr both[] = {{a, first}, {b, first}};
+    fim_xattr changed[] = {{a, second}, {b, first}};
+    fim_entry old = FILE_OK(hash_a);
+    old.has_xattrs = true;
+    old.xattrs = both;
+    old.xattr_count = 2;
+    fim_entry now = old;
+    baseline_names[0] = scan_names[0] = a;
+    baseline_names[1] = scan_names[1] = b;
+    baseline_name_count = scan_name_count = 2;
+    check(&old, &now, "", 0);
+    now.xattrs = changed;
+    check(&old, &now, "META x: a\n", 1);
+    now.xattrs = both;
+    now.xattr_count = 1;
+    check(&old, &now, "META x: b\n", 1); /* removed */
+    check(&now, &old, "META x: b\n", 1); /* added */
+    now.xattr_count = 0;
+    check(&old, &now, "META x: a, b\n", 1);
+    now.has_xattrs = false; /* a filesystem without attributes */
+    check(&old, &now, "META x: a, b\n", 1);
+    check(&now, &now, "", 0);
+
+    /* Only "a" is in both lists. The result is never complete, even without a difference. */
+    scan_name_count = 1;
+    now = old;
+    now.xattr_count = 1;
+    check(&old, &now, "", 3);
+    CHECK(totals.xattr_names_differ && !totals.differences);
+    now.xattrs = changed;
+    check(&old, &now, "META x: a\n", 3);
+    scan_names[0] = "c";
+    check(&old, &now, "", 3);
+    scan_name_count = 0;
+    now.has_xattrs = false;
+    now.xattr_count = 0;
+    check(&old, &now, "", 3);
+    baseline_name_count = 0;
+    check(&now, &now, "", 0);
+    CHECK(!totals.xattr_names_differ);
 }
 
 static void test_metadata(void) {
@@ -431,7 +504,8 @@ int main(void) {
     test_table();
     test_metadata();
     test_error_metadata();
-    test_extended();
+    test_streams();
+    test_xattrs();
     test_unseen_directories();
     test_order();
     test_baseline_exclusions();

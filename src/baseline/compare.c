@@ -44,6 +44,15 @@ static fim_status report(fim_comparison *c, fim_result result, coverage covered,
                                    : c->options.handler(c->options.context, result, path, detail);
 }
 
+static bool same_xattr_names(const fim_compare_options *options) {
+    const fim_baseline_options *old = &options->baseline->options;
+    bool same = old->xattr_name_count == options->xattr_name_count;
+    for (size_t i = 0; same && i < old->xattr_name_count; i++) {
+        same = strcmp(old->xattr_names[i], options->xattr_names[i]) == 0;
+    }
+    return same;
+}
+
 fim_status fim_compare_new(const fim_compare_options *options, fim_comparison **comparison) {
     *comparison = NULL;
     fim_comparison *c = calloc(1, sizeof *c);
@@ -51,8 +60,10 @@ fim_status fim_compare_new(const fim_compare_options *options, fim_comparison **
         return FIM_ERR_NO_MEMORY;
     }
     c->options = *options;
-    /* Fields that this version cannot compare must not look like a full check. */
-    c->totals.incomplete = options->baseline->counts.extended > 0;
+    /* What cannot be compared must not look like a full check. */
+    c->totals.xattr_names_differ = !same_xattr_names(options);
+    c->totals.incomplete =
+        c->totals.xattr_names_differ || options->baseline->counts.with_streams > 0;
     fim_status status = FIM_OK;
     if (options->pattern_count > 0) {
         c->patterns = calloc(options->pattern_count, sizeof *c->patterns);
@@ -234,7 +245,7 @@ static bool same_text(const char *a, const char *b) {
 }
 
 typedef struct {
-    char text[128]; /* longer than all names together */
+    char text[512]; /* longer than all names together */
     size_t length;
 } field_list;
 
@@ -246,6 +257,40 @@ static void add_field(field_list *list, bool differs, const char *name) {
                          list->length == 0 ? "" : ", ", name);
     if (added > 0) {
         list->length += (size_t)added;
+    }
+}
+
+static const char *find_xattr(const fim_entry *entry, const char *name) {
+    for (size_t i = 0; i < entry->xattr_count; i++) {
+        if (strcmp(entry->xattrs[i].name, name) == 0) {
+            return entry->xattrs[i].value;
+        }
+    }
+    return NULL;
+}
+
+static bool was_collected(const fim_baseline_options *options, const char *name) {
+    size_t i = 0;
+    while (i < options->xattr_name_count && strcmp(options->xattr_names[i], name) != 0) {
+        i++;
+    }
+    return i < options->xattr_name_count;
+}
+
+/* Compares the attributes that both sides collected. need_both is as in compare_metadata. */
+static void compare_xattrs(const fim_comparison *c, const fim_entry *old, const fim_entry *now,
+                           bool need_both, field_list *list) {
+    for (size_t i = 0; i < c->options.xattr_name_count; i++) {
+        const char *name = c->options.xattr_names[i];
+        if (!was_collected(&c->options.baseline->options, name)) {
+            continue;
+        }
+        if (old->has_xattrs && now->has_xattrs) {
+            add_field(list, !same_text(find_xattr(old, name), find_xattr(now, name)), name);
+        } else {
+            /* Only one of them is on a filesystem that has attributes. */
+            add_field(list, need_both && old->has_xattrs != now->has_xattrs, name);
+        }
     }
 }
 
@@ -290,6 +335,7 @@ static void compare_metadata(const fim_comparison *c, const fim_entry *old, cons
                        : need_both && old->has_win_attrs != now->has_win_attrs,
                   "win_attrs");
     }
+    compare_xattrs(c, old, now, need_both, list);
     /* For anything but a link, this is where a link that was followed leads. */
     if (old->type != FIM_TYPE_SYMLINK && !with_error) {
         add_field(list, !same_text(old->link_target, now->link_target), "link_target");
@@ -344,7 +390,7 @@ static fim_status classify_error(fim_comparison *c, const fim_entry *old, const 
     if (now->status != FIM_ENTRY_SKIPPED) {
         compare_metadata(c, old, now, &list);
     }
-    char detail[256];
+    char detail[640];
     if (readable) {
         (void)snprintf(detail, sizeof detail, "no baseline digest%s%s",
                        list.length == 0 ? "" : "; changed: ", list.length == 0 ? "" : list.text);

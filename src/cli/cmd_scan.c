@@ -93,6 +93,31 @@ static int get_exit_code(const fim_compare_totals *totals) {
     return totals->differences ? FIM_EXIT_DIFFERENCES : FIM_EXIT_OK;
 }
 
+static fim_status print_names(const char *const *names, size_t count) {
+    fim_status status = FIM_OK;
+    for (size_t i = 0; status == FIM_OK && i < count; i++) {
+        (void)fputs(i == 0 ? "" : ", ", stdout);
+        status = fim_print_text(names[i]);
+    }
+    (void)fputs(count == 0 ? "none" : "", stdout);
+    return status;
+}
+
+/* Says which attributes were not compared, because only one side collected them. */
+static fim_status print_xattr_names(const fim_baseline_options *options) {
+    size_t count;
+    const char *const *names = fim_fs_xattr_names(&count);
+    (void)fputs("Extended attributes differ: baseline ", stdout);
+    fim_status status =
+        print_names((const char *const *)options->xattr_names, options->xattr_name_count);
+    (void)fputs("; this scan ", stdout);
+    if (status == FIM_OK) {
+        status = print_names(names, count);
+    }
+    (void)puts(". Only names in both were compared.");
+    return status;
+}
+
 static fim_status print_summary(const fim_args *args, const scan_run *run) {
     const fim_compare_totals *totals = fim_compare_get_totals(run->comparison);
     static const struct {
@@ -128,9 +153,12 @@ static fim_status print_summary(const fim_args *args, const scan_run *run) {
         (void)puts("(New files inside excluded directories are not counted.)");
     }
     fim_print_no_digest(&run->baseline->counts);
-    if (run->baseline->counts.extended > 0) {
-        (void)printf("Not compared by this version: xattr or streams of %" PRIu64 " entries\n",
-                     run->baseline->counts.extended);
+    if (status == FIM_OK && totals->xattr_names_differ) {
+        status = print_xattr_names(&run->baseline->options);
+    }
+    if (run->baseline->counts.with_streams > 0) {
+        (void)printf("Not compared by this version: streams of %" PRIu64 " entries\n",
+                     run->baseline->counts.with_streams);
     }
     (void)printf("Result: %s%s (exit %d)\n", totals->incomplete ? "INCOMPLETE, " : "",
                  totals->differences ? "DIFFERENCES FOUND" : "NO DIFFERENCES",
@@ -168,6 +196,7 @@ static int scan_root(const fim_args *args, const fim_baseline *baseline, const f
                                    .patterns_ignore_case = args->exclude_ignore_case,
                                    .handler = print_result,
                                    .context = &run};
+    compare.xattr_names = fim_fs_xattr_names(&compare.xattr_name_count);
     fim_status status =
         fim_exclude_new((const char *const *)baseline->options.exclude,
                         baseline->options.exclude_count, baseline->options.exclude_icase, &exclude);
@@ -182,7 +211,8 @@ static int scan_root(const fim_args *args, const fim_baseline *baseline, const f
     if (status == FIM_OK) {
         fim_walk_options options = {.open = {.follow_symlinks = baseline->options.follow_symlinks,
                                              .include_offline = baseline->options.include_offline,
-                                             .read_owner = true},
+                                             .read_owner = true,
+                                             .read_xattrs = true},
                                     .cross_mounts = baseline->options.cross_mounts,
                                     .max_depth = baseline->options.max_depth,
                                     .exclude = exclude,

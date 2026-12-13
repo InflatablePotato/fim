@@ -74,6 +74,8 @@ jobs:
           done
       - name: Test
         run: ctest --preset debug --output-on-failure
+        env:
+          FIM_TEST_SUDO: 1 # for setcap and mount on Linux
       - name: Show why tests were skipped
         if: always()
         run: grep -h "\.\.\. skipped" build/debug/Testing/Temporary/LastTest.log || echo "No tests were skipped"
@@ -102,6 +104,8 @@ jobs:
           chmod 000 sample/private.key
           touch sample/version
           sudo mount --bind /proc/version sample/version
+          echo "a program" > sample/tool
+          sudo setcap cap_net_raw+ep sample/tool
           code=0
           "$fim" init sample --output sample/baseline.fim || code=$?
           test "$code" -eq 3 # because of private.key

@@ -27,6 +27,7 @@
 #ifdef __linux__
 #include <linux/magic.h>
 #include <sys/vfs.h>
+#include <sys/xattr.h>
 #endif
 
 #include "crypto/random.h"
@@ -218,6 +219,78 @@ static bool is_pseudo_file(int dir, const char *name, bool follow_symlinks) {
 #endif
 }
 
+static void free_xattrs(fim_node *node) {
+    for (size_t i = 0; i < node->xattr_count; i++) {
+        free(node->xattrs[i].value);
+    }
+    free(node->xattrs);
+    node->xattrs = NULL;
+    node->xattr_count = 0;
+    node->has_xattrs = false;
+}
+
+#ifdef __linux__
+static const char *const xattr_names[] = {"security.capability"}; /* in ascending order */
+
+/* Reads one attribute of an open file. Leaves errno set if it returns -1. */
+static ssize_t read_xattr(int fd, const char *name, unsigned char **value) {
+    enum { MOST = 65536 }; /* XATTR_SIZE_MAX of the kernel */
+    for (size_t capacity = 256; capacity <= MOST; capacity *= 2) {
+        unsigned char *buffer = malloc(capacity);
+        if (buffer == NULL) {
+            errno = ENOMEM;
+            return -1;
+        }
+        ssize_t size = fgetxattr(fd, name, buffer, capacity);
+        if (size >= 0) {
+            *value = buffer;
+            return size;
+        }
+        int error = errno;
+        free(buffer);
+        errno = error;
+        if (error != ERANGE) { /* otherwise try again with more room */
+            return -1;
+        }
+    }
+    return -1;
+}
+#endif
+
+/*
+ * Reads the attributes through the content handle, so that they belong to the file that is hashed.
+ * Setting one later moves the change time, which is compared after hashing.
+ */
+static fim_status read_xattrs(int fd, fim_node *node) {
+#ifdef __linux__
+    size_t count = sizeof xattr_names / sizeof xattr_names[0];
+    node->xattrs = calloc(count, sizeof *node->xattrs);
+    if (node->xattrs == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    node->has_xattrs = true;
+    for (size_t i = 0; i < count; i++) {
+        unsigned char *value = NULL;
+        ssize_t size = read_xattr(fd, xattr_names[i], &value);
+        if (size >= 0) {
+            node->xattrs[node->xattr_count++] =
+                (fim_node_xattr){.name = xattr_names[i], .value = value, .size = (size_t)size};
+        } else if (errno == ENOTSUP) { /* the filesystem has none, so nothing is known */
+            free_xattrs(node);
+            return FIM_OK;
+        } else if (errno != ENODATA) { /* that one means that it is not set */
+            fim_status status = status_from_errno(errno);
+            free_xattrs(node);
+            return status;
+        }
+    }
+#else
+    (void)fd;
+    (void)node;
+#endif
+    return FIM_OK;
+}
+
 fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node) {
     *node = (fim_node){.handle = -1};
@@ -267,6 +340,9 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         node->metadata = metadata_from_stat(&actual);
         if (node->metadata.type == FIM_TYPE_REGULAR) {
             status = check_filesystem(fd);
+            if (status == FIM_OK && options->read_xattrs) {
+                status = read_xattrs(fd, node);
+            }
         }
     }
     if (status != FIM_OK) {
@@ -360,6 +436,7 @@ fim_status fim_fs_handle_path(const fim_node *node, char **path) {
 #endif
 
 fim_status fim_fs_close(fim_node *node) {
+    free_xattrs(node);
     free(node->link_target);
     node->link_target = NULL;
     if (!node->is_open) {
@@ -679,6 +756,16 @@ fim_platform fim_fs_platform(void) {
     return FIM_PLATFORM_MACOS;
 #else
     return FIM_PLATFORM_LINUX;
+#endif
+}
+
+const char *const *fim_fs_xattr_names(size_t *count) {
+#ifdef __linux__
+    *count = sizeof xattr_names / sizeof xattr_names[0];
+    return xattr_names;
+#else
+    *count = 0;
+    return NULL;
 #endif
 }
 

@@ -161,7 +161,7 @@ fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry) {
         break;
     }
     counts->hashed += entry->hash != NULL ? 1 : 0;
-    counts->extended += entry->has_extended ? 1 : 0;
+    counts->with_streams += entry->has_streams ? 1 : 0;
     baseline->entries[baseline->entry_count++] = *entry;
     *entry = (fim_entry){0};
     return FIM_OK;
@@ -172,7 +172,19 @@ void fim_entry_free(fim_entry *entry) {
     free(entry->owner_sid);
     free(entry->link_target);
     free(entry->hash);
+    for (size_t i = 0; i < entry->xattr_count; i++) {
+        free(entry->xattrs[i].name);
+        free(entry->xattrs[i].value);
+    }
+    free(entry->xattrs);
     *entry = (fim_entry){0};
+}
+
+static void free_texts(char **texts, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        free(texts[i]);
+    }
+    free(texts);
 }
 
 void fim_baseline_free(fim_baseline *baseline) {
@@ -180,14 +192,10 @@ void fim_baseline_free(fim_baseline *baseline) {
         fim_entry_free(&baseline->entries[i]);
     }
     free(baseline->entries);
-    for (size_t i = 0; i < baseline->options.exclude_count; i++) {
-        free(baseline->options.exclude[i]);
-    }
-    free(baseline->options.exclude);
-    for (size_t i = 0; i < baseline->options.exclude_file_count; i++) {
-        free(baseline->options.exclude_files[i]);
-    }
-    free(baseline->options.exclude_files);
+    const fim_baseline_options *options = &baseline->options;
+    free_texts(options->exclude, options->exclude_count);
+    free_texts(options->exclude_files, options->exclude_file_count);
+    free_texts(options->xattr_names, options->xattr_name_count);
     free(baseline->fim_version);
     free(baseline->id);
     free(baseline->created);

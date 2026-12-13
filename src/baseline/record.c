@@ -1,6 +1,9 @@
 #include "baseline/record.h"
 
+#include <stdlib.h>
+
 #include "core/hash_file.h"
+#include "crypto/base64.h"
 
 static bool is_fatal(fim_status status) {
     return status == FIM_ERR_NO_MEMORY || status == FIM_ERR_CRYPTO || status == FIM_ERR_INTERRUPTED;
@@ -52,6 +55,29 @@ static fim_status set_link_target(const fim_node *node, fim_entry *entry) {
                : fim_copy_text(node->link_target, &entry->link_target);
 }
 
+static fim_status set_xattrs(const fim_node *node, fim_entry *entry) {
+    entry->has_xattrs = node->has_xattrs;
+    if (node->xattr_count == 0) {
+        return FIM_OK;
+    }
+    entry->xattrs = calloc(node->xattr_count, sizeof *entry->xattrs);
+    if (entry->xattrs == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    for (size_t i = 0; i < node->xattr_count; i++) {
+        const fim_node_xattr *from = &node->xattrs[i];
+        fim_xattr *to = &entry->xattrs[entry->xattr_count++];
+        fim_status status = fim_copy_text(from->name, &to->name);
+        if (status == FIM_OK) {
+            status = fim_base64_encode(from->value, from->size, &to->value);
+        }
+        if (status != FIM_OK) {
+            return status;
+        }
+    }
+    return FIM_OK;
+}
+
 /* Finds out what cannot be known without opening the object. */
 static fim_status read_object(const fim_walk_entry *object, const fim_open_options *open,
                               fim_algorithm algorithm, bool read_content, fim_entry *entry) {
@@ -71,7 +97,8 @@ static fim_status read_object(const fim_walk_entry *object, const fim_open_optio
         }
     }
     /* Only now, because a second attempt at hashing opens the file again. */
-    return set_link_target(node, entry);
+    fim_status status = set_xattrs(node, entry);
+    return status == FIM_OK ? set_link_target(node, entry) : status;
 }
 
 fim_status fim_record_object(const fim_walk_entry *object, const fim_open_options *open,

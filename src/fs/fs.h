@@ -63,17 +63,27 @@ typedef struct {
     bool follow_symlinks;
     bool include_offline; /* read files whose content the system must fetch first (Windows) */
     bool read_owner;      /* also set metadata.owner_sid (Windows) */
+    bool read_xattrs; /* also read the attributes of regular files that fim_fs_xattr_names lists */
 } fim_open_options;
+
+typedef struct {
+    const char *name; /* a constant */
+    unsigned char *value;
+    size_t size;
+} fim_node_xattr;
 
 /* An object that has been classified and, if it is a regular file or directory, opened. */
 typedef struct {
     intptr_t handle;
     bool is_open;
-    bool followed_link;    /* the name is a link, and this is its destination */
-    fim_metadata metadata; /* read from the handle if is_open */
-    char *link_target;     /* text of a link that was not followed; NULL if it has none */
-    bool writers_allowed;  /* Windows: another program had the file open for writing */
-    bool was_offline;      /* reading the file makes the system fetch its content */
+    bool followed_link;     /* the name is a link, and this is its destination */
+    fim_metadata metadata;  /* read from the handle if is_open */
+    char *link_target;      /* text of a link that was not followed; NULL if it has none */
+    bool writers_allowed;   /* Windows: another program had the file open for writing */
+    bool was_offline;       /* reading the file makes the system fetch its content */
+    bool has_xattrs;        /* it was asked for its attributes; clear if it cannot have any */
+    fim_node_xattr *xattrs; /* those that are set, sorted by name */
+    size_t xattr_count;
 } fim_node;
 
 /*
@@ -86,6 +96,9 @@ typedef struct {
  * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE. A regular
  * file on a Linux pseudo-filesystem (proc, sysfs, tracefs and others, spec section 5.2) is not
  * opened either: FIM_ERR_PSEUDO_FS.
+ *
+ * Attributes are read through the handle that the content is read from. If that fails, opening
+ * fails, unless the filesystem does not support them: then node->has_xattrs is clear.
  *
  * On failure the node is not open and needs no fim_fs_close. If the object could be examined before
  * the failure, node->metadata describes it; otherwise its type is FIM_TYPE_UNKNOWN.
@@ -162,6 +175,9 @@ fim_status fim_output_commit(fim_output *output, const void *data, size_t size);
 void fim_output_close(fim_output *output);
 
 fim_platform fim_fs_platform(void);
+
+/* The extended attributes that FIM reads on this platform, in ascending order. */
+const char *const *fim_fs_xattr_names(size_t *count);
 
 /* The name of this computer. The caller frees *name. */
 fim_status fim_fs_host_name(char **name);

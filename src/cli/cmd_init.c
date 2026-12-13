@@ -154,6 +154,21 @@ static fim_status exclude_own_files(const fim_output *output, const char *root,
     return status;
 }
 
+static fim_status copy_xattr_names(fim_baseline_options *options) {
+    size_t count;
+    const char *const *names = fim_fs_xattr_names(&count);
+    if (count == 0) {
+        return FIM_OK;
+    }
+    options->xattr_names = calloc(count, sizeof *options->xattr_names);
+    fim_status status = options->xattr_names == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    for (size_t i = 0; status == FIM_OK && i < count; i++) {
+        status = fim_copy_text(names[i], &options->xattr_names[i]);
+        options->xattr_name_count += status == FIM_OK ? 1 : 0;
+    }
+    return status;
+}
+
 /* Fills in everything but the entries. */
 static fim_status make_header(const fim_args *args, const char *root, const fim_output *output,
                               fim_baseline *baseline) {
@@ -196,6 +211,9 @@ static fim_status make_header(const fim_args *args, const char *root, const fim_
         if (status == FIM_OK) {
             options->exclude_count++;
         }
+    }
+    if (status == FIM_OK) {
+        status = copy_xattr_names(options);
     }
     return status == FIM_OK ? exclude_own_files(output, root, options) : status;
 }
@@ -307,7 +325,8 @@ int fim_run_init(const fim_args *args) {
 
     fim_walk_options options = {.open = {.follow_symlinks = args->follow_symlinks,
                                          .include_offline = args->include_offline,
-                                         .read_owner = true},
+                                         .read_owner = true,
+                                         .read_xattrs = true},
                                 .cross_mounts = args->cross_mounts,
                                 .max_depth = args->max_depth};
     fim_node root;

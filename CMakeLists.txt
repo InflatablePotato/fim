@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(fim VERSION 0.1.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
+project(fim VERSION 0.3.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
 
 option(FIM_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (on MSVC only the first)" OFF)
 option(FIM_FUZZ "Build the fuzz targets with libFuzzer (needs Clang)" OFF)

@@ -115,6 +115,9 @@ a directory or link in their place is scanned like everything else.
 | `[ERR]` | Cannot be read now, or is inside a directory that cannot be |
 | `[SKIP]` | Not compared: excluded by this scan, a cloud placeholder, on a pseudo-filesystem, or an error in the baseline that still cannot be read |
 
+- On Linux, FIM also records file capabilities, such as `cap_net_raw+ep` on `ping`. A change is `[META]`.
+  If the baseline and the scan did not collect the same attributes, the summary says so and the scan
+  exits 3.
 - "No baseline digest" counts the files that the baseline lists without knowing their content. Check it
   even if the exit code is 0. `fim info` shows it too.
 - The baseline is a JSON file, described in section 6 of the [specification](docs/SPEC.md). It lists
@@ -194,6 +197,9 @@ cmake --build --preset fuzz
 mkdir -p build/corpus
 build/fuzz/tests/fuzz_baseline -dict=tests/fuzz/baseline.dict build/corpus tests/fuzz/corpus/baseline
 ```
+
+On Linux, two tests run `setcap` and `mount` through `sudo`. They are skipped unless you set
+`FIM_TEST_SUDO=1` and `sudo` needs no password.
 
 On Windows, the symbolic link tests need Developer Mode or an administrator account, and are
 skipped otherwise.

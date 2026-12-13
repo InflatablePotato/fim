@@ -18,6 +18,14 @@ typedef enum { FIM_SKIP_PLACEHOLDER, FIM_SKIP_PSEUDO_FS, FIM_SKIP_COUNT } fim_sk
 /* Windows attributes that are recorded. */
 enum { FIM_WIN_READONLY = 1, FIM_WIN_HIDDEN = 2, FIM_WIN_SYSTEM = 4 };
 
+/* Limit of the length of the name of an extended attribute in bytes, as on Linux. */
+enum { FIM_XATTR_NAME_MAX = 255 };
+
+typedef struct {
+    char *name;
+    char *value; /* as base64, which has only one spelling for each value */
+} fim_xattr;
+
 /* What is known about one object. A field that is absent is NULL or has its has_ flag clear. */
 typedef struct {
     char *path; /* relative to the root, in the internal form of core/path.h */
@@ -40,9 +48,12 @@ typedef struct {
     char *owner_sid;
     char *link_target; /* the text of a link, or the resolved path of one that was followed */
     char *hash;        /* "<algorithm>:<hex>" */
-    /* It had "xattr" or "streams". These are checked when read, but not kept, compared or written
-     * before Milestone 5. */
-    bool has_extended;
+    bool has_xattrs;   /* the object was asked for attributes; those that it has follow */
+    fim_xattr *xattrs; /* in strictly ascending order of their names */
+    size_t xattr_count;
+    /* It had "streams". They are checked when read, but not kept, compared or written before
+     * Milestone 5. */
+    bool has_streams;
 } fim_entry;
 
 typedef struct {
@@ -55,6 +66,8 @@ typedef struct {
     uint32_t max_depth;   /* 0 means no limit */
     char **exclude_files; /* paths that are excluded only where they are regular files */
     size_t exclude_file_count;
+    char **xattr_names; /* the attributes that were collected, in strictly ascending order */
+    size_t xattr_name_count;
 } fim_baseline_options;
 
 /* The types that are counted separately. Everything else, also "unknown", is FIM_COUNT_OTHER. */
@@ -71,8 +84,8 @@ typedef struct {
     uint64_t ok;                     /* all entries again, by status */
     uint64_t errors;
     uint64_t skipped[FIM_SKIP_COUNT];
-    uint64_t hashed;   /* entries with a hash; not in the file */
-    uint64_t extended; /* entries with has_extended; not in the file */
+    uint64_t hashed;       /* entries with a hash; not in the file */
+    uint64_t with_streams; /* entries with has_streams; not in the file */
 } fim_baseline_counts;
 
 typedef struct {

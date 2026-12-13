@@ -76,6 +76,14 @@ static void add_metadata(writer *w, yyjson_mut_val *object, const fim_entry *ent
         }
         add(w, list != NULL);
     }
+    if (entry->has_xattrs) {
+        yyjson_mut_val *xattrs = yyjson_mut_obj_add_obj(doc, object, "xattr");
+        for (size_t i = 0; i < entry->xattr_count; i++) {
+            const fim_xattr *xattr = &entry->xattrs[i];
+            add(w, yyjson_mut_obj_add_str(doc, xattrs, xattr->name, xattr->value));
+        }
+        add(w, xattrs != NULL);
+    }
 }
 
 static fim_status add_entry(writer *w, yyjson_mut_val *files, const fim_entry *entry, bool utf16) {
@@ -110,19 +118,20 @@ static fim_status add_entry(writer *w, yyjson_mut_val *files, const fim_entry *e
     return status;
 }
 
+static void add_texts(writer *w, yyjson_mut_val *object, const char *key, char *const *texts,
+                      size_t count) {
+    yyjson_mut_val *list = yyjson_mut_obj_add_arr(w->doc, object, key);
+    for (size_t i = 0; i < count; i++) {
+        add(w, yyjson_mut_arr_add_str(w->doc, list, texts[i]));
+    }
+    add(w, list != NULL);
+}
+
 static void add_options(writer *w, yyjson_mut_val *root, const fim_baseline_options *options) {
     yyjson_mut_doc *doc = w->doc;
     yyjson_mut_val *object = yyjson_mut_obj_add_obj(doc, root, "options");
-    yyjson_mut_val *exclude = yyjson_mut_obj_add_arr(doc, object, "exclude");
-    for (size_t i = 0; i < options->exclude_count; i++) {
-        add(w, yyjson_mut_arr_add_str(doc, exclude, options->exclude[i]));
-    }
-    add(w, exclude != NULL);
-    yyjson_mut_val *files = yyjson_mut_obj_add_arr(doc, object, "exclude_files");
-    for (size_t i = 0; i < options->exclude_file_count; i++) {
-        add(w, yyjson_mut_arr_add_str(doc, files, options->exclude_files[i]));
-    }
-    add(w, files != NULL);
+    add_texts(w, object, "exclude", options->exclude, options->exclude_count);
+    add_texts(w, object, "exclude_files", options->exclude_files, options->exclude_file_count);
     add(w, yyjson_mut_obj_add_bool(doc, object, "exclude_icase", options->exclude_icase));
     add(w, yyjson_mut_obj_add_bool(doc, object, "follow_symlinks", options->follow_symlinks));
     add(w, yyjson_mut_obj_add_bool(doc, object, "cross_mounts", options->cross_mounts));
@@ -130,6 +139,7 @@ static void add_options(writer *w, yyjson_mut_val *root, const fim_baseline_opti
     add(w, options->max_depth == 0
                ? yyjson_mut_obj_add_null(doc, object, "max_depth")
                : yyjson_mut_obj_add_uint(doc, object, "max_depth", options->max_depth));
+    add_texts(w, object, "xattr_names", options->xattr_names, options->xattr_name_count);
 }
 
 static void add_counts(writer *w, yyjson_mut_val *root, const fim_baseline_counts *counts) {

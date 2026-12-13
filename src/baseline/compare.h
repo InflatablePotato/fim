@@ -34,13 +34,16 @@ typedef struct {
     uint64_t results[FIM_RESULT_COUNT];
     uint64_t excluded; /* objects that match the exclusions of the baseline */
     bool differences;
-    bool incomplete; /* something was not compared that should have been */
+    bool xattr_names_differ; /* the baseline and the scan have different lists of attributes */
+    bool incomplete;         /* something was not compared that should have been */
 } fim_compare_totals;
 
 typedef struct {
-    const fim_baseline *baseline; /* must outlive the comparison */
-    fim_platform platform;        /* of the scanned system */
-    const char *const *patterns;  /* valid exclusion patterns for this scan only */
+    const fim_baseline *baseline;   /* must outlive the comparison */
+    fim_platform platform;          /* of the scanned system */
+    const char *const *xattr_names; /* the attributes that the scan collects, in ascending order */
+    size_t xattr_name_count;
+    const char *const *patterns; /* valid exclusion patterns for this scan only */
     size_t pattern_count;
     bool patterns_ignore_case;
     fim_result_handler handler;

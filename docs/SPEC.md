@@ -181,7 +181,7 @@ Requirements:
 | --- | --- | --- |
 | `[OK]` | Unchanged | Content and recorded metadata match |
 | `[MOD]` | Modified | Content hash, type of object or text of a link differs |
-| `[META]` | Metadata changed | Content matches; permissions, owner, hard-link count, timestamps or the destination of a followed link differ |
+| `[META]` | Metadata changed | Content matches; permissions, owner, extended attributes, hard-link count, timestamps or the destination of a followed link differ |
 | `[NEW]` | Created | Path not in the baseline; or, shown as "no baseline digest", a file that can be read now but was an error or skipped when the baseline was made, so its content was never verified |
 | `[DEL]` | Deleted | Path in the baseline, confirmed absent; also one that was an error in the baseline |
 | `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
@@ -339,13 +339,15 @@ Content is always authoritative; metadata adds context. Each platform records wh
 | Mode / permission bits incl. setuid, setgid | Yes | Yes | No |
 | Owner and group IDs | Yes | Yes | Owner SID |
 | Hard-link count | Yes | Yes | Yes |
-| File capabilities (`security.capability`) | Milestone 5 | No | No |
+| File capabilities (`security.capability`) | Yes, regular files | No | No |
 | Other extended attributes, SELinux label | Optional, later | Optional, later | No |
 | ACLs | Later | Later | Later |
 | Hidden / system / read-only attributes | No | No | Yes |
 | Alternate data streams | No | No | Listed and hashed, Milestone 5 |
 
-The format already defines the fields for the two Milestone 5 rows (section 6.3).
+File capabilities are read with `fgetxattr` on the open handle that the content is read from, never by path, so they belong to the file that was hashed. Setting one while the file is hashed moves its change time, so it is noticed. If the attribute is not set (`ENODATA`), `xattr` is `{}`. If the filesystem has no extended attributes (`ENOTSUP`), `xattr` is absent. Any other failure makes the entry an error.
+
+The format already defines the field for alternate data streams (section 6.3).
 
 Modification times are recorded but never used to skip hashing. They are trivial to forge.
 
@@ -384,7 +386,7 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 | `scan_complete` | boolean | `true` only when no entry has `status: error` |
 | `counts` | object | Number of entries by type and by status; see below |
 
-`options` always has these seven fields. `scan` reuses all of them.
+`options` always has these eight fields. `scan` reuses all of them except `xattr_names`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -395,8 +397,13 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 | `cross_mounts` | boolean | Other filesystems were entered |
 | `include_offline` | boolean | Cloud placeholders were read |
 | `max_depth` | integer or null | Depth limit, at least 1; `null` is unlimited |
+| `xattr_names` | array of strings | Names of the extended attributes that FIM collected, in strictly ascending order of their bytes. Currently `["security.capability"]` on Linux and `[]` on Windows and macOS |
 
 The root, the patterns and the paths in `exclude_files` must be valid Unicode; `init` refuses others.
+
+The name of an extended attribute is not empty, has no NUL and has at most 255 bytes of UTF-8.
+
+`scan` collects its own list of attributes and compares only the names that are in both lists. If the lists differ, the summary shows both, and the scan exits 3, because some attributes were not compared. This is the one option that `scan` does not take from the baseline.
 
 `counts` has two objects. Both cover every entry, so the numbers in each add up to the number of entries. All fields are always present, also if they are 0.
 
@@ -415,22 +422,24 @@ Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear
 
 - `type`: `regular`, `directory`, `symlink`, `fifo`, `socket`, `char_device`, `block_device` or `other`. An error entry can also have `unknown`, if the object could not be examined.
 - `status`: `ok`, `error` or `skipped`.
-- `error`, only in error entries: `EACCES`, `ENOENT`, `EBUSY`, `ELOOP`, `EMFILE`, `ENAMETOOLONG`, `EILSEQ` or `EIO`, with the same names on every platform; or `CHANGED`, `IN_USE`, `DIRECTORY_LOOP` or `UNSUPPORTED_REPARSE`. These entries also have every metadata field that FIM obtained without reading the content: `size`, `mtime_ns`, `mode`, `uid`, `gid`, `nlink`, `owner_sid`, `win_attrs` and, from Milestone 5, `xattr`. They never have `hash`, `link_target` or `streams`. An entry of type `unknown` has no metadata.
+- `error`, only in error entries: `EACCES`, `ENOENT`, `EBUSY`, `ELOOP`, `EMFILE`, `ENAMETOOLONG`, `EILSEQ` or `EIO`, with the same names on every platform; or `CHANGED`, `IN_USE`, `DIRECTORY_LOOP` or `UNSUPPORTED_REPARSE`. These entries also have every metadata field that FIM obtained without reading the content: `size`, `mtime_ns`, `mode`, `uid`, `gid`, `nlink`, `owner_sid` and `win_attrs`. They never have `hash`, `link_target`, `xattr` or `streams`. An entry of type `unknown` has no metadata.
 - `reason`, only in skipped entries: `cloud_placeholder` or `pseudo_filesystem`. These entries can have `size` and `mtime_ns`, for information only, and never a hash.
 - `hash`: algorithm-prefixed digest, e.g. `sha256:9f2c...`. Present exactly in `ok` entries of type `regular`.
 - `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`. A time that does not fit in 64 bits is left out.
 - `link_target` for symbolic links and reparse points, or `link_target_b64` if it is not valid Unicode. If the link was followed, the entry describes its destination, and this is the resolved path.
 - `win_attrs` on Windows: those of `readonly`, `hidden` and `system` that are set, in this order.
-- `xattr`, optional, only on Linux: an object with the extended attributes that FIM records. The only one that is defined is `security.capability`, the file capabilities, as the base64 of the raw value that the kernel stores (revision 1, 2 or 3). Allowed in `ok` and `error` entries.
+- `xattr`, optional, only in `ok` entries: an object that maps the name of each extended attribute that is set to its raw value in base64, in strictly ascending order of the names. An empty value is `""`. Every name must be in `options.xattr_names`. FIM writes it for regular files.
 - `streams`, optional, only on Windows: an array of the alternate data streams of a file or directory, sorted by name in strictly ascending order of its bytes. Allowed only in `ok` entries; if a stream cannot be read, the entry is an error. Each stream has exactly:
   - `name`: the name without the `:` before and the `:$DATA` after it, at most 255 UTF-16 units; or `name_b64` if it is not valid Unicode, like `path_b64`.
   - `size`: its size in bytes.
   - `hash`: its digest, with the algorithm of the baseline.
 
-`xattr` and `streams` are written from Milestone 5. Until then FIM accepts and checks them, but does not write or compare them. For both, an absent field means that FIM did not look, and an empty `{}` or `[]` that it looked and found nothing. A scan that cannot compare these fields says for how many entries, and exits 3.
+For both, an absent field means that FIM did not or could not look, and an empty `{}` or `[]` that it looked and found nothing. If only one side of a comparison has `xattr`, for example because the file is now on a filesystem without attributes, that is a difference, shown as `[META]`.
+
+`streams` is written from Milestone 5. Until then FIM accepts and checks it, but does not write or compare it. A scan of a baseline that has it says for how many entries, and exits 3.
 
 ```json
-"xattr": { "security.capability": "AQAAAgAEAAAAAAAAAAAAAAAAAAA=" }
+"xattr": { "security.capability": "AQAAAgAgAAAAAAAAAAAAAAAAAAA=" }
 
 "streams": [
   { "name": "Zone.Identifier", "size": 26, "hash": "sha256:9f2c6b1e4d..." }
@@ -445,7 +454,7 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
 {
   "format": "fim-baseline",
   "version": 1,
-  "fim_version": "0.1.0",
+  "fim_version": "0.3.0",
   "id": "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c",
   "created": "2026-12-12T21:00:00Z",
   "host": "web-01",
@@ -459,13 +468,14 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
     "follow_symlinks": false,
     "cross_mounts": false,
     "include_offline": false,
-    "max_depth": null
+    "max_depth": null,
+    "xattr_names": ["security.capability"]
   },
   "scan_complete": false,
   "counts": {
-    "types": { "regular": 3, "directory": 1, "symlink": 1, "other": 0 },
+    "types": { "regular": 4, "directory": 1, "symlink": 1, "other": 0 },
     "status": {
-      "ok": 3,
+      "ok": 4,
       "error": 1,
       "skipped": { "cloud_placeholder": 0, "pseudo_filesystem": 1 }
     }
@@ -492,6 +502,22 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
       "uid": 0,
       "gid": 0,
       "nlink": 1,
+      "xattr": {},
+      "hash": "sha256:9f2c6b1e4d..."
+    },
+    {
+      "path": "libexec/capture",
+      "type": "regular",
+      "status": "ok",
+      "size": 35712,
+      "mtime_ns": 1797100000123456789,
+      "mode": "0755",
+      "uid": 0,
+      "gid": 0,
+      "nlink": 1,
+      "xattr": {
+        "security.capability": "AQAAAgAgAAAAAAAAAAAAAAAAAAA="
+      },
       "hash": "sha256:9f2c6b1e4d..."
     },
     {
@@ -531,7 +557,7 @@ A reader rejects the baseline (exit 4) if it has an unknown field or value, a du
 }
 ```
 
-The digest is shortened. `localtime` with a byte that is not valid UTF-8 shows how such a name is stored. `sysinfo` stands for a file from `/proc` that is bind-mounted into `/etc`.
+The digests are shortened. `libexec/capture` has the capability `cap_net_raw+ep`. `localtime` with a byte that is not valid UTF-8 shows how such a name is stored. `sysinfo` stands for a file from `/proc` that is bind-mounted into `/etc`.
 
 ### 6.5 Signature file
 
@@ -609,7 +635,8 @@ A scan exits 0 only if every path was compared successfully, apart from those th
 | --- | --- | --- |
 | Has a baseline digest, but is an error, a placeholder, on a pseudo-filesystem or changing now | `[ERR]`, `[SKIP]` or `[CHG]` | 3 |
 | Was an error in the baseline and still cannot be read | `[SKIP]`, or `[META]` if its metadata differs | 3 |
-| Has `xattr` or `streams`, which this version cannot compare | As above, and a line in the summary | 3 |
+| Has `streams`, which this version cannot compare | As above, and a line in the summary | 3 |
+| Any, if `xattr_names` of the baseline and the scan differ | As above, and a line in the summary | 3 |
 | Was an error in the baseline and is confirmed absent | `[DEL]` | 3 |
 | In the baseline, absent, but its absence cannot be confirmed | `[ERR]` | 3 |
 | Was skipped in the baseline and still is | `[SKIP]` | No effect |
@@ -704,11 +731,11 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a cross-platform file hashing tool.
 2. **Milestone 2 — Filesystem layer.** Platform abstraction for traversal and metadata; safe traversal (`openat` + `O_NOFOLLOW`, reparse-point handling); special-file detection; TOCTOU-safe hashing with `[CHG]`; path encoding rules (UTF-8, UTF-16, base64 fallback); exclusion matching; error handling.
    - Deliverable: a safe recursive hashing tool.
-3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; `--max-depth`; retry a file once before reporting `[CHG]`; fuzz targets for the baseline parser running in CI.
+3. **Milestone 3 — Baseline engine.** Baseline format v1 as specified in section 6; vendored JSON library; atomic writes and `--force`; per-file error entries; sorted merge comparison; `init`, `scan`, `info`; `--max-depth`; Linux file capabilities; retry a file once before reporting `[CHG]`; fuzz targets for the baseline parser running in CI.
    - Deliverable: a working integrity checker.
 4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256; warnings about paths that differ only in Unicode normalisation or letter case (section 6.1), using a small vendored library such as utf8proc (MIT) instead of hand-generated tables; progress display, `--quiet`, `--verbose` and `--no-color` (section 7.2).
    - Deliverable: a complete command-line utility.
-5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Linux file capabilities; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
+5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
    - Deliverable: a security-hardened application.
 6. **Milestone 6 — Release.** Static release builds; code signing for Windows and macOS; packaging; benchmarks on large trees and optional multithreaded hashing; full documentation.
    - Deliverable: FIM v1.0.
@@ -726,6 +753,8 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | New file | `[NEW]` |
 | File deleted | `[DEL]` |
 | Permissions changed | `[META]` |
+| Linux file capability added, changed or removed | `[META]`, exit 1 |
+| `xattr_names` of the baseline and the scan differ | Both lists in the summary, exit 3 |
 | File renamed, unique content | `[REN?]` |
 | Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
 | Empty file | Valid digest (`sha256:e3b0c442...`) |
@@ -869,7 +898,7 @@ All four open decisions from v0.1 are now resolved.
 | Default hash | SHA-256 |
 | Execution model | On demand, no background services |
 | Platforms | Linux, Windows, macOS from Milestone 1 |
-| Initial release | v0.1.0 at Milestone 1; v1.0 at Milestone 6 |
+| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3; v1.0 at Milestone 6 |
 
 ## Conclusion
 

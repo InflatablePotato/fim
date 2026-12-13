@@ -15,3 +15,4 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Filesystems that cannot rename without replacing | Linux, macOS | FIM then uses a hard link, or fails if there are none. The tests run only on filesystems that can. |
 | Placeholders and pseudo-files in a baseline | macOS | The system has neither. `unit.compare` checks every combination with made-up entries. |
 | Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_baseline` runs the stored inputs on every platform. |
+| Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |
