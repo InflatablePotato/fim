@@ -26,9 +26,16 @@ endif()
 configure_file(src/version.h.in generated/version.h @ONLY)
 
 add_library(fim_core STATIC
+  src/core/hash_file.c
   src/core/status.c
   src/crypto/digest.c
 )
+if(WIN32)
+  target_sources(fim_core PRIVATE src/fs/fs_win32.c)
+  target_link_libraries(fim_core PRIVATE shell32)
+else()
+  target_sources(fim_core PRIVATE src/fs/fs_posix.c)
+endif()
 target_include_directories(fim_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto)
 
