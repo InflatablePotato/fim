@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE /* _POSIX_C_SOURCE alone hides O_NOFOLLOW on macOS */
+#endif
 
 #include "fs/fs.h"
 
