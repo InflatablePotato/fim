@@ -85,6 +85,13 @@ class CliTest(unittest.TestCase):
                 self.skipTest(f"cannot create symbolic links on this Windows account: {error}")
             raise
 
+    def run_tool(self, *command):
+        """Runs a system tool needed to build a fixture; failure fails the test."""
+        result = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60
+        )
+        self.assertEqual(result.returncode, 0, f"{command}: {result.stdout!r}")
+
     def run_fim(self, *args, timeout=30):
         """Runs fim in the temp directory; returns (exit code, stdout, stderr)."""
         result = subprocess.run(
@@ -214,8 +221,11 @@ class CliTest(unittest.TestCase):
         if LINUX:
             output = subprocess.check_output([f"{algorithm}sum", self.path(name)], timeout=300)
             return output.split()[0].decode("ascii")
+        digest = hashlib.new(algorithm)
         with open(self.path(name), "rb") as file:
-            return hashlib.new(algorithm, file.read()).hexdigest()
+            while chunk := file.read(1 << 20):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def check_against_reference(self, name, timeout=30):
         for algorithm in LABELS:
@@ -229,13 +239,15 @@ class CliTest(unittest.TestCase):
             self.write(name, (bytes(range(251)) * (size // 251 + 1))[:size])
             self.check_against_reference(name)
 
-    @unittest.skipUnless(LINUX, "the 5 GB sparse file is only tested on Linux")
     def test_large_sparse_file(self):
         self.write("large", b"start")
+        if WINDOWS:  # elsewhere, extending a file makes it sparse automatically
+            self.run_tool("fsutil", "sparse", "setflag", self.path("large"))
         with open(self.path("large"), "r+b") as file:
             file.truncate(5_000_000_000)
             file.seek(-3, os.SEEK_END)
             file.write(b"end")  # lost if a 32-bit size or offset truncates the file
+        self.assertEqual(os.path.getsize(self.path("large")), 5_000_000_000)
         self.check_against_reference("large", timeout=300)
 
     # Errors
@@ -243,12 +255,20 @@ class CliTest(unittest.TestCase):
     def test_missing_file(self):
         self.check_file_error(["hash", "missing.txt"], "missing.txt", "not found")
 
-    @unittest.skipIf(WINDOWS, "POSIX permissions only")
     def test_permission_denied(self):
-        if os.geteuid() == 0:
-            self.skipTest("root bypasses permission checks")
         self.write("secret", b"content")
-        os.chmod(self.path("secret"), 0)
+        secret = self.path("secret")
+        if WINDOWS:
+            user = os.environ["USERNAME"]
+            # Registered first, so access is restored even if a later step fails.
+            self.addCleanup(self.run_tool, "icacls", secret, "/remove:d", user)
+            self.run_tool("icacls", secret, "/deny", f"{user}:R")
+        elif os.geteuid() == 0:
+            self.skipTest("root bypasses permission checks")
+        else:
+            os.chmod(secret, 0)
+        with self.assertRaises(PermissionError):  # the fixture itself must work
+            open(secret, "rb").close()
         self.check_file_error(["hash", "secret"], "secret", "permission denied")
 
     @unittest.skipIf(WINDOWS, "no FIFOs in the Windows filesystem")
