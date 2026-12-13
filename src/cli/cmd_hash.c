@@ -120,6 +120,7 @@ static fim_status print_object(hash_run *run, const char *name, const fim_walk_e
         return print_type(run, name, node, "block device (not read)");
     case FIM_TYPE_OTHER:
     case FIM_TYPE_UNKNOWN:
+    case FIM_TYPE_COUNT:
         break;
     }
     return print_type(run, name, node, "special file (not read)");

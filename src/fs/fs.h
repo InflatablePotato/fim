@@ -22,8 +22,16 @@ typedef enum {
     FIM_TYPE_SOCKET,
     FIM_TYPE_CHAR_DEVICE,
     FIM_TYPE_BLOCK_DEVICE,
-    FIM_TYPE_OTHER
+    FIM_TYPE_OTHER,
+    FIM_TYPE_COUNT
 } fim_file_type;
+
+typedef enum {
+    FIM_PLATFORM_LINUX,
+    FIM_PLATFORM_WINDOWS,
+    FIM_PLATFORM_MACOS,
+    FIM_PLATFORM_COUNT
+} fim_platform;
 
 typedef struct {
     int64_t seconds; /* since 1970-01-01 UTC */

@@ -49,6 +49,15 @@ fim_status fim_path_encode(const char *path, bool utf16, fim_path_text *text);
 void fim_path_text_free(fim_path_text *text);
 
 /*
+ * Decodes a path_b64. Returns FIM_ERR_INVALID_PATH if it is not base64, contains a NUL, or is valid
+ * Unicode, which would have to be stored as text. The caller frees *path.
+ */
+fim_status fim_path_decode(const char *base64, bool utf16, char **path);
+
+/* Tells whether a path is valid Unicode, so that it can be stored as text. */
+bool fim_path_is_text(const char *path);
+
+/*
  * Checks an untrusted relative path of the given length. Rejects empty and absolute paths, NUL
  * bytes, and empty, "." and ".." segments; for Windows also "\" and ":", which would otherwise
  * separate segments or name a drive or stream. Returns FIM_ERR_INVALID_PATH.

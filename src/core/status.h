@@ -26,11 +26,20 @@ typedef enum {
     FIM_ERR_INVALID_PATH,
     FIM_ERR_IO,
     FIM_ERR_NO_MEMORY,
-    FIM_ERR_CRYPTO
+    FIM_ERR_CRYPTO,
+    FIM_ERR_EXISTS,
+    FIM_ERR_BASELINE,
+    FIM_ERR_INTERRUPTED
 } fim_status;
 
-/* Process exit codes, spec section 7.3. Codes 1, 4 and 5 arrive with the commands that use them. */
-enum { FIM_EXIT_OK = 0, FIM_EXIT_USAGE = 2, FIM_EXIT_IO = 3 };
+/* Process exit codes, spec section 7.3. Code 5 arrives with signatures. */
+enum {
+    FIM_EXIT_OK = 0,
+    FIM_EXIT_DIFFERENCES = 1,
+    FIM_EXIT_USAGE = 2,
+    FIM_EXIT_IO = 3,
+    FIM_EXIT_BASELINE = 4
+};
 
 /* Short description for users. Never NULL. */
 const char *fim_status_message(fim_status status);

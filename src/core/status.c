@@ -46,6 +46,12 @@ const char *fim_status_message(fim_status status) {
         return "out of memory";
     case FIM_ERR_CRYPTO:
         return "cryptographic library error";
+    case FIM_ERR_EXISTS:
+        return "already exists (use --force to replace it)";
+    case FIM_ERR_BASELINE:
+        return "invalid baseline";
+    case FIM_ERR_INTERRUPTED:
+        return "interrupted";
     }
     return "unknown error";
 }
@@ -55,7 +61,10 @@ int fim_status_exit_code(fim_status status) {
     case FIM_OK:
         return FIM_EXIT_OK;
     case FIM_ERR_USAGE:
+    case FIM_ERR_EXISTS:
         return FIM_EXIT_USAGE;
+    case FIM_ERR_BASELINE:
+        return FIM_EXIT_BASELINE;
     default:
         return FIM_EXIT_IO;
     }

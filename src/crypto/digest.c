@@ -9,11 +9,12 @@ typedef struct {
     const char *name;
     const char *label;
     const char *openssl_name;
+    size_t size; /* in bytes */
 } algorithm_info;
 
 static const algorithm_info algorithms[FIM_ALG_COUNT] = {
-    [FIM_ALG_SHA256] = {"sha256", "SHA-256", "SHA2-256"},
-    [FIM_ALG_SHA512] = {"sha512", "SHA-512", "SHA2-512"},
+    [FIM_ALG_SHA256] = {"sha256", "SHA-256", "SHA2-256", 32},
+    [FIM_ALG_SHA512] = {"sha512", "SHA-512", "SHA2-512", 64},
 };
 
 struct fim_digest {
@@ -38,6 +39,16 @@ fim_status fim_algorithm_from_name(const char *name, fim_algorithm *algorithm) {
         }
     }
     return FIM_ERR_USAGE;
+}
+
+bool fim_digest_text_is_valid(fim_algorithm algorithm, const char *text) {
+    const algorithm_info *info = &algorithms[algorithm];
+    size_t name_length = strlen(info->name);
+    if (strncmp(text, info->name, name_length) != 0 || text[name_length] != ':') {
+        return false;
+    }
+    const char *hex = text + name_length + 1;
+    return strlen(hex) == 2 * info->size && strspn(hex, "0123456789abcdef") == 2 * info->size;
 }
 
 fim_status fim_digest_new(fim_algorithm algorithm, fim_digest **digest) {

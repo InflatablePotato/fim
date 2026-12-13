@@ -1,6 +1,7 @@
 #ifndef FIM_CRYPTO_DIGEST_H
 #define FIM_CRYPTO_DIGEST_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "core/status.h"
@@ -20,6 +21,9 @@ const char *fim_algorithm_label(fim_algorithm algorithm);
 
 /* Finds an algorithm by its exact name. Returns FIM_ERR_USAGE if there is none. */
 fim_status fim_algorithm_from_name(const char *name, fim_algorithm *algorithm);
+
+/* Tells whether text is exactly what fim_digest_final could write for this algorithm. */
+bool fim_digest_text_is_valid(fim_algorithm algorithm, const char *text);
 
 typedef struct fim_digest fim_digest;
 

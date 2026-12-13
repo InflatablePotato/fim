@@ -79,6 +79,30 @@ jobs:
         env:
           FIM: ${{ matrix.fim }}
 
+  fuzz:
+    name: Fuzz the baseline parser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Build
+        run: cmake --preset fuzz && cmake --build --preset fuzz
+      - name: Fuzz for two minutes
+        run: |
+          mkdir -p findings corpus
+          build/fuzz/tests/fuzz_baseline -max_total_time=120 -timeout=10 -max_len=65536 \
+            -dict=tests/fuzz/baseline.dict -artifact_prefix=findings/ -print_final_stats=1 \
+            corpus tests/fuzz/corpus/baseline
+      - name: Keep the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-findings
+          path: findings
+          if-no-files-found: ignore
+
   format:
     name: clang-format
     runs-on: ubuntu-24.04
@@ -86,4 +110,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: clang-format-18 --version
-      - run: git ls-files '*.c' '*.h' | xargs clang-format-18 --dry-run --Werror
+      - run: git ls-files '*.c' '*.h' ':!third_party' | xargs clang-format-18 --dry-run --Werror

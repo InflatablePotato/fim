@@ -1,4 +1,4 @@
-foreach(name args digest exclude hash_file output path)
+foreach(name args baseline digest exclude hash_file output path)
   add_executable(test_${name} unit/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE fim_core)
   if(MSVC)
@@ -7,6 +7,22 @@ foreach(name args digest exclude hash_file output path)
   add_test(NAME unit.${name} COMMAND test_${name})
   set_tests_properties(unit.${name} PROPERTIES TIMEOUT 60)
 endforeach()
+
+# Every fuzz target also runs once on its corpus as an ordinary test, on every platform.
+file(GLOB baseline_corpus CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/baseline/*")
+add_executable(replay_baseline fuzz/fuzz_baseline.c fuzz/replay.c)
+target_link_libraries(replay_baseline PRIVATE fim_core)
+if(MSVC)
+  target_compile_definitions(replay_baseline PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME fuzz.replay_baseline COMMAND replay_baseline ${baseline_corpus})
+set_tests_properties(fuzz.replay_baseline PROPERTIES TIMEOUT 60)
+
+if(FIM_FUZZ)
+  add_executable(fuzz_baseline fuzz/fuzz_baseline.c)
+  target_link_libraries(fuzz_baseline PRIVATE fim_core)
+  target_link_options(fuzz_baseline PRIVATE -fsanitize=fuzzer)
+endif()
 
 # Lets the integration tests change a tree at exact points of a walk.
 add_executable(walk_probe unit/walk_probe.c)
