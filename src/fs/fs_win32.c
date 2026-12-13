@@ -86,7 +86,6 @@ static fim_status wide_to_utf8(const wchar_t *wide, size_t length, char **text) 
     return FIM_OK;
 }
 
-/* FILE_FLAG_BACKUP_SEMANTICS lets directories be opened, so they can be reported as such. */
 static fim_status open_path(const char *path, DWORD access, DWORD flags, HANDLE *handle) {
     wchar_t *wide;
     fim_status status = utf8_to_wide(path, &wide);
@@ -94,7 +93,7 @@ static fim_status open_path(const char *path, DWORD access, DWORD flags, HANDLE 
         return status;
     }
     *handle = CreateFileW(wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | flags, NULL);
+                          NULL, OPEN_EXISTING, flags, NULL);
     if (*handle == INVALID_HANDLE_VALUE) {
         status = status_from_win32(GetLastError());
     }
@@ -102,27 +101,60 @@ static fim_status open_path(const char *path, DWORD access, DWORD flags, HANDLE 
     return status;
 }
 
+static fim_status check_regular_file(HANDLE handle, bool follow_symlinks) {
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(handle) != FILE_TYPE_DISK) {
+        return FIM_ERR_SPECIAL_FILE;
+    }
+    if (!GetFileInformationByHandle(handle, &info)) {
+        return status_from_win32(GetLastError());
+    }
+    if (!follow_symlinks && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return FIM_ERR_IS_SYMLINK;
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return FIM_ERR_IS_DIRECTORY;
+    }
+    return FIM_OK;
+}
+
+/*
+ * Without FILE_FLAG_BACKUP_SEMANTICS, opening a directory fails with "access denied". This finds
+ * the real reason. It only chooses the message: the open has already failed, and this handle
+ * cannot read file contents.
+ */
+static fim_status explain_denied(const char *path, bool follow_symlinks) {
+    HANDLE handle;
+    DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
+    if (!follow_symlinks) {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+    }
+    if (open_path(path, FILE_READ_ATTRIBUTES, flags, &handle) != FIM_OK) {
+        return FIM_ERR_PERMISSION;
+    }
+    fim_status status = check_regular_file(handle, follow_symlinks);
+    (void)CloseHandle(handle);
+    return status == FIM_ERR_IS_DIRECTORY || status == FIM_ERR_IS_SYMLINK ? status
+                                                                          : FIM_ERR_PERMISSION;
+}
+
 fim_status fim_fs_open(const char *path, bool follow_symlinks, fim_file *file) {
     HANDLE handle;
+    /* Never FILE_FLAG_BACKUP_SEMANTICS here: with backup privilege enabled, which some shells do
+     * for administrators, it would bypass the file's read permissions. */
     DWORD flags = FILE_FLAG_SEQUENTIAL_SCAN;
     if (!follow_symlinks) {
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
     fim_status status = open_path(path, GENERIC_READ, flags, &handle);
+    if (status == FIM_ERR_PERMISSION) {
+        return explain_denied(path, follow_symlinks);
+    }
     if (status != FIM_OK) {
         return status;
     }
 
-    BY_HANDLE_FILE_INFORMATION info;
-    if (GetFileType(handle) != FILE_TYPE_DISK) {
-        status = FIM_ERR_SPECIAL_FILE;
-    } else if (!GetFileInformationByHandle(handle, &info)) {
-        status = status_from_win32(GetLastError());
-    } else if (!follow_symlinks && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        status = FIM_ERR_IS_SYMLINK;
-    } else if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        status = FIM_ERR_IS_DIRECTORY;
-    }
+    status = check_regular_file(handle, follow_symlinks);
     if (status != FIM_OK) {
         (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
         return status;
@@ -204,7 +236,8 @@ fim_status fim_fs_read_link(const char *path, char **target) {
 
     HANDLE handle;
     fim_status status =
-        open_path(path, FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT, &handle);
+        open_path(path, FILE_READ_ATTRIBUTES,
+                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, &handle);
     if (status != FIM_OK) {
         return status;
     }

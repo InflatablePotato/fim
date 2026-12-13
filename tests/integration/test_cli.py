@@ -262,7 +262,8 @@ class CliTest(unittest.TestCase):
             user = os.environ["USERNAME"]
             # Registered first, so access is restored even if a later step fails.
             self.addCleanup(self.run_tool, "icacls", secret, "/remove:d", user)
-            self.run_tool("icacls", secret, "/deny", f"{user}:R")
+            # RD is "read data". The broader R also denies rights icacls needs to undo this.
+            self.run_tool("icacls", secret, "/deny", f"{user}:(RD)")
         elif os.geteuid() == 0:
             self.skipTest("root bypasses permission checks")
         else:
