@@ -142,18 +142,18 @@ static bool same_object(const struct stat *a, const struct stat *b) {
            (a->st_mode & S_IFMT) == (b->st_mode & S_IFMT);
 }
 
-fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_symlinks,
+fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node) {
     *node = (fim_node){.handle = -1};
 
     int dir = parent_fd(parent);
     struct stat expected;
     bool is_link;
-    fim_status status = probe(dir, name, follow_symlinks, &expected, &is_link);
+    fim_status status = probe(dir, name, options->follow_symlinks, &expected, &is_link);
     if (status != FIM_OK) {
         return status;
     }
-    node->followed_link = is_link && follow_symlinks;
+    node->followed_link = is_link && options->follow_symlinks;
     node->metadata = metadata_from_stat(&expected);
     if (node->metadata.type == FIM_TYPE_SYMLINK) {
         return read_link(dir, name, &node->link_target);

@@ -47,6 +47,11 @@ typedef struct {
     uint32_t attributes; /* Windows file attributes */
 } fim_metadata;
 
+typedef struct {
+    bool follow_symlinks;
+    bool include_offline; /* read files whose content the system must fetch first (Windows) */
+} fim_open_options;
+
 /* An object that has been classified and, if it is a regular file or directory, opened. */
 typedef struct {
     intptr_t handle;
@@ -54,6 +59,8 @@ typedef struct {
     bool followed_link;    /* the name is a link, and this is its destination */
     fim_metadata metadata; /* read from the handle if is_open */
     char *link_target;     /* text of a link that was not followed; NULL if it has none */
+    bool writers_allowed;  /* Windows: another program had the file open for writing */
+    bool was_offline;      /* reading the file makes the system fetch its content */
 } fim_node;
 
 /*
@@ -62,9 +69,13 @@ typedef struct {
  * entries; or parent is NULL and name is any path.
  *
  * The object is looked up once to find its type and again to open it. If the opened object is not
- * the one that was classified, returns FIM_ERR_CHANGED. On success the caller calls fim_fs_close.
+ * the one that was classified, returns FIM_ERR_CHANGED. A cloud placeholder is not opened for
+ * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE.
+ *
+ * On Windows nobody can write to, rename or delete a file while the node is open, unless
+ * node->writers_allowed is set. On success the caller calls fim_fs_close.
  */
-fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_symlinks,
+fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node);
 
 /* Reads up to size bytes of a file. Success with *bytes_read == 0 means end of file. */
@@ -86,6 +97,7 @@ fim_status fim_fs_close(fim_node *node);
 typedef struct {
     char *name;
     bool is_directory; /* as fim_fs_open_at would classify it; false if it cannot tell */
+    bool is_offline;   /* a cloud placeholder; some can be recognised only before opening them */
 } fim_dir_entry;
 
 typedef struct {

@@ -62,10 +62,12 @@ static void test_hash(void) {
 
 static void test_hash_traversal_options(void) {
     CHECK(PARSE("hash", "one") == FIM_OK);
-    CHECK(!args.cross_mounts && !args.exclude_ignore_case && args.exclude_count == 0);
+    CHECK(!args.cross_mounts && !args.include_offline && !args.exclude_ignore_case &&
+          args.exclude_count == 0);
 
     CHECK(PARSE("hash", "-e", "*.log", "--cross-mounts", "one", "--exclude", "a/", "--exclude=-x",
-                "--exclude-icase") == FIM_OK);
+                "--exclude-icase", "--include-offline") == FIM_OK);
+    CHECK(args.include_offline);
     CHECK(args.cross_mounts && args.exclude_ignore_case);
     CHECK(args.file_count == 1);
     CHECK(args.exclude_count == 3);

@@ -30,6 +30,7 @@ Digest:    sha256:9f2c6b1e4d...
 | `--exclude-icase` | Ignore the case of ASCII letters in patterns |
 | `--follow-symlinks` | Follow symbolic links, and junctions on Windows |
 | `--cross-mounts` | Enter directories on other filesystems |
+| `--include-offline` | Read cloud placeholders, which downloads them (Windows) |
 
 - Directories are hashed recursively, in the order of the bytes of each path. Hidden files are
   included.
@@ -41,6 +42,11 @@ Digest:    sha256:9f2c6b1e4d...
   of the file it opened, even if the link changes meanwhile.
 - A file that changes while it is being hashed gets no digest. It is reported as `[CHG]`. Changes to
   its permissions, name or number of hard links also count.
+- On Windows, other programs cannot write to, rename or delete a file during the time FIM is hashing
+  it. A file that another program already has open for writing is reported as `[CHG]`, "in use, may
+  have changed".
+- On Windows, a file whose content is only in cloud storage, such as OneDrive, is not downloaded. It
+  is reported as `[SKIP]`. Inside a directory this does not affect the exit code.
 - In names, control characters and bytes that are not valid UTF-8 are printed as `\xNN`, and a
   backslash as `\\`, so Windows paths show doubled backslashes.
 - An error with one file does not stop the others.
@@ -62,19 +68,20 @@ supported, and malformed patterns are rejected. Quote patterns so that the shell
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every file that was found was hashed |
+| 0 | Every file that was found was hashed, apart from those reported as `[SKIP]` |
 | 2 | Invalid arguments |
 | 3 | Something could not be read or changed while being hashed, or output failed |
 
 ### Current limitations
 
 - Change detection relies on the timestamps of the operating system. A write that keeps the size the
-  same can be missed if it falls in the same clock tick as the previous change, is made through a
-  memory mapping, or, on Windows, comes from a program that still has the file open.
+  same can be missed if it falls in the same clock tick as the previous change or is made through a
+  memory mapping.
+- A file whose content is not as long as its reported size is always `[CHG]`, unless that size is 0.
+  On Linux this affects most files in `/sys`.
 - A filesystem boundary is recognised by its device number, so a bind mount of the same filesystem is
   entered. The boundary applies to directories: single files mounted from elsewhere are hashed.
-- Reading a file that exists only in cloud storage, such as OneDrive or iCloud, can make the system
-  download it.
+- On macOS, reading a file that exists only in iCloud can make the system download it.
 - On Windows, files stored through other reparse points, such as deduplicated files, are reported as
   errors.
 

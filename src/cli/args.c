@@ -59,6 +59,8 @@ static bool parse_flag(const char *arg, fim_args *args) {
         args->follow_symlinks = true;
     } else if (strcmp(arg, "--cross-mounts") == 0) {
         args->cross_mounts = true;
+    } else if (strcmp(arg, "--include-offline") == 0) {
+        args->include_offline = true;
     } else if (strcmp(arg, "--exclude-icase") == 0) {
         args->exclude_ignore_case = true;
     } else {

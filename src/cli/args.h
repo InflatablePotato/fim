@@ -19,6 +19,7 @@ typedef struct {
     fim_algorithm algorithm;
     bool follow_symlinks;
     bool cross_mounts;
+    bool include_offline;
     bool exclude_ignore_case;
     const char **files; /* points into argv */
     size_t file_count;

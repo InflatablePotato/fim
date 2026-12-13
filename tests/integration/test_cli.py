@@ -21,6 +21,8 @@ import unittest
 
 if os.name == "nt":
     import _winapi
+    import ctypes
+    import cloud_files
 else:
     import resource
 
@@ -571,14 +573,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
         walk.finish()
 
+    def check_refused(self, change, *args):
+        """On Windows nobody can write to or delete a file while fim has it open."""
+        with self.assertRaises(PermissionError):
+            change(*args)
+
     def check_changed(self, change):
         self.mkdir("root")
         self.write("root/file", b"x" * 100)
         time.sleep(0.05)  # longer than a tick of the clock that timestamps files
         walk = Walk(self, "nofollow")
         walk.pause_at("file")
-        change(self.path("root/file"))
-        self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        if WINDOWS:
+            self.check_refused(change, self.path("root/file"))
+            self.assertEqual(walk.resume(), ["sha256:" + sha256(b"x" * 100), "-"])
+        else:
+            change(self.path("root/file"))
+            self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
         walk.finish()
 
     def test_race_file_appended(self):
@@ -629,8 +640,14 @@ class CliTest(unittest.TestCase):
 
     def test_race_link_target_deleted(self):
         walk = self.make_link_race()
-        os.remove(self.path("first"))
-        self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        if WINDOWS:
+            self.check_refused(os.remove, self.path("first"))
+            self.assertEqual(
+                walk.resume(), ["sha256:" + sha256(b"first"), shown(self.path("first"))]
+            )
+        else:
+            os.remove(self.path("first"))
+            self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
         walk.finish()
 
     @unittest.skipIf(WINDOWS, "Windows cannot replace names atomically while they are open")
@@ -667,6 +684,70 @@ class CliTest(unittest.TestCase):
             stop.set()
             thread.join()
 
+    def test_file_open_for_writing(self):
+        """Windows can delay the timestamps of a file until its writer closes it."""
+        self.mkdir("root")
+        self.write("root/busy", b"busy")
+        other = self.write("root/other", b"other")
+        busy = [] if WINDOWS else [block("root/busy", sha256(b"busy"))]
+        errors = ["[CHG] root/busy: in use, may have changed"] if WINDOWS else []
+        with open(self.path("root/busy"), "r+b"):
+            self.check_tree(["root"], [*busy, block("root/other", other)], errors)
+        with open(self.path("root/busy"), "rb"):  # a reader does not matter
+            self.check_tree(["root/busy"], [block("root/busy", sha256(b"busy"))])
+
+    @unittest.skipUnless(LINUX, "needs /proc and /sys")
+    def test_size_differs_from_content(self):
+        with open("/proc/version", "rb") as file:
+            digest = sha256(file.read())
+        self.assertEqual(os.path.getsize("/proc/version"), 0)
+        self.check_ok(["hash", "/proc/version"], block("/proc/version", digest))
+        # Claims a whole page but holds a few bytes, and its metadata does not change.
+        name = "/sys/kernel/uevent_seqnum"
+        self.assertEqual(os.path.getsize(name), os.sysconf("SC_PAGE_SIZE"))
+        self.check_tree([name], [], [f"[CHG] {name}: changed while being hashed"])
+
+    # Cloud placeholders
+
+    @unittest.skipUnless(WINDOWS, "only Windows marks files as offline")
+    def test_offline_file(self):
+        self.mkdir("root")
+        digest = self.write("root/a", b"a")
+        other = self.write("root/b", b"b")
+        set_attributes = ctypes.windll.kernel32.SetFileAttributesW
+        offline = 0x1000  # FILE_ATTRIBUTE_OFFLINE
+        self.assertTrue(set_attributes(ctypes.c_wchar_p(self.path("root/a")), offline))
+        message = "cloud placeholder, not downloaded"
+        code, stdout, stderr = self.run_fim("hash", "root")
+        self.assertEqual(stderr, f"fim: [SKIP] root/a: {message}\n")
+        self.assertEqual((code, stdout), (0, block("root/b", other)))
+        self.check_tree(["root/a"], [], [f"[SKIP] root/a: {message}"])
+        self.check_tree(
+            ["--include-offline", "root"], [block("root/a", digest), block("root/b", other)]
+        )
+
+    @unittest.skipUnless(WINDOWS, "needs the Windows Cloud Files API")
+    def test_cloud_placeholder(self):
+        """A real placeholder, as OneDrive makes them, but with no provider to fetch it."""
+        self.mkdir("root")
+        local = self.write("root/local", b"local")
+        try:
+            self.addCleanup(cloud_files.unregister, self.path("root"))
+            cloud_files.register(self.path("root"))
+            cloud_files.create_placeholder(self.path("root"), "remote", 1000)
+        except OSError as error:
+            self.skipTest(f"cannot create cloud placeholders here: {error}")
+        self.assertEqual(os.path.getsize(self.path("root/remote")), 1000)
+        code, stdout, stderr = self.run_fim("hash", "root")
+        self.assertEqual(
+            stderr, "fim: [SKIP] root/remote: cloud placeholder, not downloaded\n"
+        )
+        self.assertEqual((code, stdout), (0, block("root/local", local)))
+        # The flag makes fim read it, which fails because nothing can deliver the content.
+        code, stdout, stderr = self.run_fim("hash", "--include-offline", "root/remote")
+        self.assertRegex(stderr, r"\Afim: root/remote: [^\n]+\n\Z")
+        self.assertEqual((code, stdout), (3, ""))
+
     def test_change_during_hash(self):
         """The real program, with a file that grows until it has finished."""
         self.mkdir("root")
@@ -676,24 +757,27 @@ class CliTest(unittest.TestCase):
         size = 500_000_000
         os.truncate(self.path("root/big"), size)
         other = self.write("root/other", b"other")
-        process = subprocess.Popen(
-            [self.fim, "hash", "root"],
-            cwd=self.dir,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-        )
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
-        # "other" comes after "big", so big is complete before the output is closed.
+        # Opened first, because on Windows nobody can open it for writing once fim has.
         with open(self.path("root/big"), "ab") as file:
+            process = subprocess.Popen(
+                [self.fim, "hash", "root"],
+                cwd=self.dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+            )
+            self.addCleanup(process.communicate)
+            self.addCleanup(process.kill)
             while process.poll() is None:
                 if size < 600_000_000:  # at most this much, in case fim reads slowly
                     size += file.write(b"more")
                     file.flush()
                 time.sleep(0.001)
         stdout, stderr = process.communicate(timeout=60)
-        self.assertEqual(stderr, "fim: [CHG] root/big: changed while being hashed\n")
+        reason = "(changed while being hashed|in use, may have changed)" if WINDOWS else (
+            "changed while being hashed"
+        )
+        self.assertRegex(stderr, rf"\Afim: \[CHG\] root/big: {reason}\n\Z")
         self.assertEqual(stdout, block("root/other", other))
         self.assertEqual(process.returncode, 3)
 

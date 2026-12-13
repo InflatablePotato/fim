@@ -13,6 +13,7 @@ typedef struct directory directory;
 typedef struct {
     const char *name; /* owned by the list */
     bool is_directory;
+    bool is_offline;
     bool is_contents;
     directory *contents; /* set when the directory itself has been visited */
 } step;
@@ -68,7 +69,9 @@ static fim_status make_steps(directory *dir) {
     size_t used = 0;
     for (size_t i = 0; i < count; i++) {
         const fim_dir_entry *entry = &dir->list.entries[i];
-        step visit = {.name = entry->name, .is_directory = entry->is_directory};
+        step visit = {.name = entry->name,
+                      .is_directory = entry->is_directory,
+                      .is_offline = entry->is_offline};
         dir->steps[used++] = visit;
         if (entry->is_directory) {
             visit.is_contents = true;
@@ -109,7 +112,7 @@ static fim_status directory_new(const walker *w, fim_node *node, directory *pare
     if (dir == NULL) {
         return FIM_ERR_NO_MEMORY;
     }
-    fim_status status = fim_fs_list(node, w->options->follow_symlinks, &dir->list);
+    fim_status status = fim_fs_list(node, w->options->open.follow_symlinks, &dir->list);
     if (status == FIM_OK) {
         status = make_steps(dir);
     }
@@ -164,8 +167,10 @@ static bool is_inside_itself(const directory *dir, const fim_node *node) {
 /* Opens an entry and, for a directory that will be entered, lists it into *contents. */
 static fim_status open_entry(const walker *w, directory *dir, const step *current, fim_node *node,
                              bool *not_entered, directory **contents) {
-    fim_status status =
-        fim_fs_open_at(&dir->node, current->name, w->options->follow_symlinks, node);
+    if (current->is_offline && !w->options->open.include_offline) {
+        return FIM_ERR_OFFLINE; /* even opening it could start a download */
+    }
+    fim_status status = fim_fs_open_at(&dir->node, current->name, &w->options->open, node);
     if (status != FIM_OK) {
         return status;
     }

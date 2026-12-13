@@ -8,7 +8,7 @@
 #include "fs/fs.h"
 
 typedef struct {
-    bool follow_symlinks;
+    fim_open_options open;
     bool cross_mounts;
     const fim_exclude *exclude; /* may be NULL */
 } fim_walk_options;

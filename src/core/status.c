@@ -26,6 +26,10 @@ const char *fim_status_message(fim_status status) {
         return "unsupported type of reparse point";
     case FIM_ERR_CHANGED:
         return "changed while being hashed";
+    case FIM_ERR_MAY_HAVE_CHANGED:
+        return "in use, may have changed";
+    case FIM_ERR_OFFLINE:
+        return "cloud placeholder, not downloaded";
     case FIM_ERR_TOO_MANY_OPEN:
         return "too many open files";
     case FIM_ERR_NAME_TOO_LONG:

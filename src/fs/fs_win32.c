@@ -16,6 +16,11 @@
 
 #include "core/path.h"
 
+/* A file whose content is not stored locally, so that reading it starts a download. Windows shows
+ * RECALL_ON_OPEN only in directory listings. */
+#define OFFLINE_ATTRIBUTES                                                                         \
+    (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+
 #define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
 /* NTSTATUS values that ntstatus.h defines; it cannot be included together with windows.h. */
@@ -127,11 +132,25 @@ static fim_status to_long_path(const char *path, wchar_t **long_path) {
     return FIM_OK;
 }
 
-typedef enum { OPEN_PROBE, OPEN_FILE, OPEN_DIRECTORY } open_purpose;
+typedef enum {
+    OPEN_PROBE,       /* attributes only */
+    OPEN_FILE,        /* content, while nobody can write to, rename or delete the file */
+    OPEN_FILE_SHARED, /* content, whatever others do */
+    OPEN_DIRECTORY
+} open_purpose;
+
+static bool is_file_purpose(open_purpose purpose) {
+    return purpose == OPEN_FILE || purpose == OPEN_FILE_SHARED;
+}
+
+static DWORD share_mode_for(open_purpose purpose) {
+    return purpose == OPEN_FILE ? FILE_SHARE_READ : SHARE_ALL;
+}
 
 static DWORD access_for(open_purpose purpose) {
     switch (purpose) {
     case OPEN_FILE:
+    case OPEN_FILE_SHARED:
         return FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     case OPEN_DIRECTORY:
         return FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -144,17 +163,19 @@ static fim_status open_path(const wchar_t *path, open_purpose purpose, bool foll
                             HANDLE *handle) {
     /* CreateFileW opens directories only with FILE_FLAG_BACKUP_SEMANTICS. File content never needs
      * it, so it is not used there; see disable_backup_privilege. */
-    DWORD flags = purpose == OPEN_FILE ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS;
+    DWORD flags = is_file_purpose(purpose) ? FILE_FLAG_SEQUENTIAL_SCAN : FILE_FLAG_BACKUP_SEMANTICS;
     if (!follow_symlinks) {
         flags |= FILE_FLAG_OPEN_REPARSE_POINT;
     }
-    *handle = CreateFileW(path, access_for(purpose), SHARE_ALL, NULL, OPEN_EXISTING, flags, NULL);
+    *handle = CreateFileW(path, access_for(purpose), share_mode_for(purpose), NULL, OPEN_EXISTING,
+                          flags, NULL);
     return *handle == INVALID_HANDLE_VALUE ? status_from_win32(GetLastError()) : FIM_OK;
 }
 
 /*
- * Opens an entry relative to its open parent directory, which is what openat does on POSIX. No
- * path is looked up again, so replacing a parent directory cannot redirect FIM.
+ * Opens an entry relative to its open parent directory. No path is looked up again, so replacing a
+ * parent directory cannot redirect FIM. Win32 has no function for this: NtCreateFile is the Windows
+ * equivalent of openat.
  */
 static fim_status open_child(HANDLE parent, const wchar_t *name, size_t length,
                              open_purpose purpose, bool follow_symlinks, HANDLE *handle) {
@@ -171,7 +192,7 @@ static fim_status open_child(HANDLE parent, const wchar_t *name, size_t length,
     InitializeObjectAttributes(&attributes, &object_name, 0, parent, NULL);
 
     ULONG options = FILE_SYNCHRONOUS_IO_NONALERT;
-    if (purpose == OPEN_FILE) {
+    if (is_file_purpose(purpose)) {
         options |= FILE_NON_DIRECTORY_FILE | FILE_SEQUENTIAL_ONLY;
     } else if (purpose == OPEN_DIRECTORY) {
         options |= FILE_DIRECTORY_FILE;
@@ -183,7 +204,7 @@ static fim_status open_child(HANDLE parent, const wchar_t *name, size_t length,
     IO_STATUS_BLOCK io_status;
     HANDLE opened = NULL;
     NTSTATUS result = NtCreateFile(&opened, access_for(purpose), &attributes, &io_status, NULL, 0,
-                                   SHARE_ALL, FILE_OPEN, options, NULL, 0);
+                                   share_mode_for(purpose), FILE_OPEN, options, NULL, 0);
     if (result >= 0) {
         *handle = opened;
         return FIM_OK;
@@ -426,8 +447,17 @@ static bool same_object(const fim_metadata *a, const fim_metadata *b) {
 
 static fim_status open_content(const lookup *target, fim_node *node) {
     open_purpose purpose = node->metadata.type == FIM_TYPE_DIRECTORY ? OPEN_DIRECTORY : OPEN_FILE;
+    /* A regular file or directory that is also a reparse point is a cloud placeholder. The system
+     * fetches its content only for a normal open. If a link has taken its place, the comparison
+     * below rejects what it leads to. */
+    bool follow =
+        node->followed_link || (node->metadata.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
     HANDLE handle;
-    fim_status status = lookup_open(target, purpose, node->followed_link, &handle);
+    fim_status status = lookup_open(target, purpose, follow, &handle);
+    if (status == FIM_ERR_IN_USE && purpose == OPEN_FILE) {
+        node->writers_allowed = true;
+        status = lookup_open(target, OPEN_FILE_SHARED, follow, &handle);
+    }
     if (status != FIM_OK) {
         return status;
     }
@@ -446,7 +476,34 @@ static fim_status open_content(const lookup *target, fim_node *node) {
     return FIM_OK;
 }
 
-fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_symlinks,
+static bool is_offline_file(DWORD attributes, DWORD reparse_tag) {
+    bool is_link =
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(reparse_tag);
+    return (attributes & OFFLINE_ATTRIBUTES) != 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+           !is_link;
+}
+
+/*
+ * Looks at a command-line path in its directory's listing, the only place where some placeholders
+ * can be recognised. fim_fs_list does this for the entries of a tree. A path that cannot be listed,
+ * such as a drive, is not a placeholder.
+ */
+static bool is_listed_offline(const wchar_t *long_path) {
+    size_t prefix = wcsncmp(long_path, L"\\\\?\\", 4) == 0 ? 4 : 0;
+    if (wcspbrk(long_path + prefix, L"*?") != NULL) {
+        return false; /* never a name, but it would match others */
+    }
+    WIN32_FIND_DATAW found;
+    HANDLE search =
+        FindFirstFileExW(long_path, FindExInfoBasic, &found, FindExSearchNameMatch, NULL, 0);
+    if (search == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    (void)FindClose(search);
+    return is_offline_file(found.dwFileAttributes, found.dwReserved0);
+}
+
+fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node) {
     *node = (fim_node){.handle = (intptr_t)INVALID_HANDLE_VALUE};
 
@@ -455,10 +512,21 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, bool follow_
     if (status != FIM_OK) {
         return status;
     }
+    if (parent == NULL && !options->include_offline && is_listed_offline(target.text)) {
+        free(target.text);
+        return FIM_ERR_OFFLINE;
+    }
     bool is_link;
-    status = probe(&target, follow_symlinks, &node->metadata, &is_link, &node->link_target);
+    status =
+        probe(&target, options->follow_symlinks, &node->metadata, &is_link, &node->link_target);
+    if (status == FIM_OK && node->metadata.type == FIM_TYPE_REGULAR) {
+        node->was_offline = (node->metadata.attributes & OFFLINE_ATTRIBUTES) != 0;
+        if (node->was_offline && !options->include_offline) {
+            status = FIM_ERR_OFFLINE;
+        }
+    }
     if (status == FIM_OK) {
-        node->followed_link = is_link && follow_symlinks;
+        node->followed_link = is_link && options->follow_symlinks;
         if (node->metadata.type == FIM_TYPE_REGULAR || node->metadata.type == FIM_TYPE_DIRECTORY) {
             status = open_content(&target, node);
         }
@@ -598,6 +666,7 @@ static fim_status append_entry(const fim_node *directory, const FILE_FULL_DIR_IN
     list->entries[list->count++] = (fim_dir_entry){
         .name = name,
         .is_directory = entry_is_directory(directory, info, name, follow_symlinks),
+        .is_offline = is_offline_file(info->FileAttributes, info->EaSize),
     };
     return FIM_OK;
 }
@@ -669,7 +738,26 @@ static fim_status disable_backup_privilege(void) {
     return status;
 }
 
+/*
+ * Windows can disguise cloud placeholders as ordinary files, depending on the program. FIM must see
+ * them. The function has no header; it is missing before Windows 10 1803, where nothing is hidden.
+ */
+static void expose_placeholders(void) {
+    typedef CHAR(NTAPI * set_mode_function)(CHAR mode);
+    const CHAR expose = 2; /* PHCM_EXPOSE_PLACEHOLDERS */
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll == NULL) {
+        return;
+    }
+    set_mode_function set_mode = (set_mode_function)(void *)GetProcAddress(
+        ntdll, "RtlSetProcessPlaceholderCompatibilityMode");
+    if (set_mode != NULL) {
+        (void)set_mode(expose); /* fails only for an invalid mode */
+    }
+}
+
 fim_status fim_fs_init(int *argc, char ***argv) {
+    expose_placeholders();
     fim_status status = disable_backup_privilege();
     if (status != FIM_OK) {
         return status;

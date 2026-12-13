@@ -71,9 +71,9 @@ int main(int argc, char **argv) {
     }
     fim_status status = FIM_ERR_USAGE;
     if (argc == 3) {
-        fim_walk_options options = {.follow_symlinks = strcmp(argv[1], "follow") == 0};
+        fim_walk_options options = {.open.follow_symlinks = strcmp(argv[1], "follow") == 0};
         fim_node root;
-        status = fim_fs_open_at(NULL, argv[2], false, &root);
+        status = fim_fs_open_at(NULL, argv[2], &(fim_open_options){0}, &root);
         if (status == FIM_OK) {
             status = fim_walk(&root, &options, visit, NULL);
             if (fim_fs_close(&root) != FIM_OK) {

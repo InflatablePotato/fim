@@ -27,16 +27,30 @@ static const char usage_text[] =
     "      --exclude-icase      Ignore case in exclusion patterns (ASCII letters only)\n"
     "      --follow-symlinks    Follow symbolic links instead of reporting them\n"
     "      --cross-mounts       Enter directories on other filesystems\n"
+    "      --include-offline    Read cloud placeholders, which downloads them (Windows)\n"
     "\n"
     "Exclusion patterns work as in .gitignore, except that \"!\" is not supported.\n"
     "\n"
     "Exit codes: 0 success, 2 invalid usage, 3 file or I/O error\n";
 
+/* The label of a result from spec section 4.3, for those that are not plain errors. */
+static const char *status_label(fim_status status) {
+    switch (status) {
+    case FIM_ERR_CHANGED:
+    case FIM_ERR_MAY_HAVE_CHANGED:
+        return "[CHG] ";
+    case FIM_ERR_OFFLINE:
+        return "[SKIP] ";
+    default:
+        return "";
+    }
+}
+
 /* Errors on standard error itself have nowhere to be reported, so they are ignored. */
 static void print_error(const char *name, fim_status status) {
     char *escaped;
     if (fim_escape_name(name, &escaped) == FIM_OK) {
-        (void)fprintf(stderr, "fim: %s%s: %s\n", status == FIM_ERR_CHANGED ? "[CHG] " : "", escaped,
+        (void)fprintf(stderr, "fim: %s%s: %s\n", status_label(status), escaped,
                       fim_status_message(status));
         free(escaped);
     } else {
@@ -198,14 +212,16 @@ static fim_status hash_entry(void *context, const fim_walk_entry *entry) {
     if (status == FIM_OK) {
         status = print_object(run, name, entry);
     }
-    if (status != FIM_OK) {
+    if (status == FIM_ERR_OFFLINE && entry->path[0] != '\0') {
+        print_error(name, status); /* skipped by design, like a link; but see check_operand */
+    } else if (status != FIM_OK) {
         report_error(run, name, status);
     }
     free(joined);
     return flush_stdout();
 }
 
-/* Unlike inside a directory, a link or special file named by the user is an error. */
+/* Unlike inside a directory, anything named by the user that has no digest is an error. */
 static fim_status check_operand(const fim_node *node) {
     switch (node->metadata.type) {
     case FIM_TYPE_REGULAR:
@@ -221,7 +237,7 @@ static fim_status check_operand(const fim_node *node) {
 static fim_status hash_operand(hash_run *run, const fim_walk_options *options) {
     fim_node node;
     fim_walk_entry entry = {.path = ""};
-    entry.status = fim_fs_open_at(NULL, run->operand, options->follow_symlinks, &node);
+    entry.status = fim_fs_open_at(NULL, run->operand, &options->open, &node);
     bool opened = entry.status == FIM_OK;
     if (opened) {
         entry.status = check_operand(&node);
@@ -245,7 +261,8 @@ static int run_hash(const fim_args *args) {
         print_error("exclusion patterns", status);
         return fim_status_exit_code(status);
     }
-    fim_walk_options options = {.follow_symlinks = args->follow_symlinks,
+    fim_walk_options options = {.open = {.follow_symlinks = args->follow_symlinks,
+                                         .include_offline = args->include_offline},
                                 .cross_mounts = args->cross_mounts,
                                 .exclude = exclude};
     hash_run run = {.args = args, .exit_code = FIM_EXIT_OK};
