@@ -5,39 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool is_continuation(unsigned char byte) {
-    return (byte & 0xC0) == 0x80;
-}
-
-/*
- * Returns the length of the valid UTF-8 sequence at s, or 0 if there is none. Reading ahead is
- * safe because the terminating NUL is never a continuation byte.
- */
-static size_t utf8_sequence_length(const unsigned char *s) {
-    if (s[0] < 0x80) {
-        return 1;
-    }
-    if (s[0] >= 0xC2 && s[0] <= 0xDF) {
-        return is_continuation(s[1]) ? 2 : 0;
-    }
-    if (s[0] >= 0xE0 && s[0] <= 0xEF) {
-        if (!is_continuation(s[1]) || !is_continuation(s[2])) {
-            return 0;
-        }
-        bool overlong = s[0] == 0xE0 && s[1] < 0xA0;
-        bool surrogate = s[0] == 0xED && s[1] > 0x9F;
-        return overlong || surrogate ? 0 : 3;
-    }
-    if (s[0] >= 0xF0 && s[0] <= 0xF4) {
-        if (!is_continuation(s[1]) || !is_continuation(s[2]) || !is_continuation(s[3])) {
-            return 0;
-        }
-        bool overlong = s[0] == 0xF0 && s[1] < 0x90;
-        bool too_large = s[0] == 0xF4 && s[1] > 0x8F;
-        return overlong || too_large ? 0 : 4;
-    }
-    return 0;
-}
+#include "core/path.h"
 
 static bool is_control(const unsigned char *s, size_t length) {
     if (length == 1) {
@@ -62,7 +30,7 @@ fim_status fim_escape_name(const char *name, char **escaped) {
     const unsigned char *in = (const unsigned char *)name;
     char *out = buffer;
     while (*in != '\0') {
-        size_t length = utf8_sequence_length(in);
+        size_t length = fim_utf8_sequence_length((const char *)in);
         bool escape = length == 0 || is_control(in, length);
         if (length == 0) {
             length = 1;

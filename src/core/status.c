@@ -24,6 +24,8 @@ const char *fim_status_message(fim_status status) {
         return "name too long";
     case FIM_ERR_NAME_ENCODING:
         return "name is not valid Unicode";
+    case FIM_ERR_INVALID_PATH:
+        return "not a valid relative path";
     case FIM_ERR_IO:
         return "I/O error";
     case FIM_ERR_NO_MEMORY:

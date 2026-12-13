@@ -31,7 +31,9 @@ add_library(fim_core STATIC
   src/cli/commands.c
   src/cli/output.c
   src/core/hash_file.c
+  src/core/path.c
   src/core/status.c
+  src/crypto/base64.c
   src/crypto/digest.c
 )
 if(WIN32)
