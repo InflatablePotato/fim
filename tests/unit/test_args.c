@@ -80,6 +80,20 @@ static void test_hash_traversal_options(void) {
     check_usage_error(PARSE("hash", "--exclude=", "one"), "invalid exclusion pattern", "");
 }
 
+static void test_max_depth(void) {
+    CHECK(PARSE("hash", "one") == FIM_OK && args.max_depth == 0);
+    CHECK(PARSE("hash", "--max-depth", "7", "one") == FIM_OK && args.max_depth == 7);
+    CHECK(PARSE("hash", "--max-depth=4294967295", "one") == FIM_OK && args.max_depth == UINT32_MAX);
+    static char *const invalid[] = {
+        "", "0", "-1", "+1", " 1", "1 ", "0x1", "4294967296", "99999999999999999999999999"};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+        check_usage_error(PARSE("hash", "--max-depth", invalid[i], "one"),
+                          "invalid depth (must be a number from 1)", invalid[i]);
+    }
+    check_usage_error(PARSE("hash", "one", "--max-depth"), "missing value for option",
+                      "--max-depth");
+}
+
 static void test_hash_errors(void) {
     check_usage_error(PARSE("hash"), "no files given", NULL);
     check_usage_error(PARSE("hash", "--"), "no files given", NULL);
@@ -98,6 +112,7 @@ int main(void) {
     test_commands();
     test_hash();
     test_hash_traversal_options();
+    test_max_depth();
     test_hash_errors();
     fim_args_free(&args);
     return TEST_RESULT();

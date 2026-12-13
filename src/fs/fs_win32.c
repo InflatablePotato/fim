@@ -432,6 +432,7 @@ static fim_status probe(const lookup *target, bool follow_symlinks, fim_metadata
         return status;
     }
 
+    *metadata = (fim_metadata){0}; /* what the link leads to is still unknown */
     status = lookup_open(target, OPEN_PROBE, true, &handle);
     if (status == FIM_OK) {
         status = read_metadata(handle, metadata);

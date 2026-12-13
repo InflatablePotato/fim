@@ -28,6 +28,7 @@ configure_file(src/version.h.in generated/version.h @ONLY)
 # Everything except main.c, so the unit tests can link against it.
 add_library(fim_core STATIC
   src/cli/args.c
+  src/cli/cmd_hash.c
   src/cli/commands.c
   src/cli/output.c
   src/core/exclude.c

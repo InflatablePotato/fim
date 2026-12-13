@@ -30,6 +30,8 @@ const char *fim_status_message(fim_status status) {
         return "in use, may have changed";
     case FIM_ERR_OFFLINE:
         return "cloud placeholder, not downloaded";
+    case FIM_ERR_PSEUDO_FS:
+        return "pseudo-filesystem";
     case FIM_ERR_TOO_MANY_OPEN:
         return "too many open files";
     case FIM_ERR_NAME_TOO_LONG:
@@ -57,4 +59,12 @@ int fim_status_exit_code(fim_status status) {
     default:
         return FIM_EXIT_IO;
     }
+}
+
+bool fim_status_is_skip(fim_status status) {
+    return status == FIM_ERR_OFFLINE || status == FIM_ERR_PSEUDO_FS;
+}
+
+bool fim_status_is_change(fim_status status) {
+    return status == FIM_ERR_CHANGED || status == FIM_ERR_MAY_HAVE_CHANGED;
 }

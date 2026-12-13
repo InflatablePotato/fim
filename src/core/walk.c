@@ -26,6 +26,7 @@ struct directory {
     size_t step_count;
     size_t next_step;
     size_t path_length;
+    uint32_t depth; /* 0 for the root */
 };
 
 typedef struct {
@@ -164,13 +165,24 @@ static bool is_inside_itself(const directory *dir, const fim_node *node) {
     return false;
 }
 
-/* Opens an entry and, for a directory that will be entered, lists it into *contents. */
+/*
+ * Opens an entry and, for a directory that will be entered, lists it into *contents. Sets what the
+ * visitor needs to know except entry->node.
+ */
 static fim_status open_entry(const walker *w, directory *dir, const step *current, fim_node *node,
-                             bool *not_entered, directory **contents) {
+                             fim_walk_entry *entry, directory **contents) {
     if (current->is_offline && !w->options->open.include_offline) {
-        return FIM_ERR_OFFLINE; /* even opening it could start a download */
+        entry->type = FIM_TYPE_REGULAR; /* only files are marked */
+        return FIM_ERR_OFFLINE;         /* even opening it could start a download */
     }
     fim_status status = fim_fs_open_at(&dir->node, current->name, &w->options->open, node);
+    /* The type of a directory decides its place in the order, so it gets no second chance. */
+    if (status == FIM_ERR_CHANGED && !current->is_directory) {
+        entry->retried = true;
+        status = fim_fs_open_at(&dir->node, current->name, &w->options->open, node);
+    }
+    entry->type = node->metadata.type;
+    entry->metadata = entry->type == FIM_TYPE_UNKNOWN ? NULL : &node->metadata;
     if (status != FIM_OK) {
         return status;
     }
@@ -182,7 +194,10 @@ static fim_status open_entry(const walker *w, directory *dir, const step *curren
         status = FIM_ERR_DIRECTORY_LOOP;
     } else if (is_directory && !w->options->cross_mounts &&
                node->metadata.volume != w->root_volume) {
-        *not_entered = true;
+        entry->limit = FIM_NOT_ENTERED_MOUNT;
+    } else if (is_directory && w->options->max_depth != 0 &&
+               dir->depth + 1 >= w->options->max_depth) {
+        entry->limit = FIM_NOT_ENTERED_DEPTH;
     } else if (is_directory) {
         status = directory_new(w, node, dir, contents);
     }
@@ -198,14 +213,19 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
     if (status != FIM_OK) {
         return status;
     }
+    fim_walk_entry entry = {.path = w->path, .parent = &dir->node, .name = current->name};
     if (fim_exclude_matches(w->options->exclude, w->path, current->is_directory)) {
-        return FIM_OK;
+        if (!w->options->report_excluded) {
+            return FIM_OK;
+        }
+        entry.excluded = true;
+        entry.type = current->is_directory ? FIM_TYPE_DIRECTORY : FIM_TYPE_UNKNOWN;
+        return w->visitor(w->context, &entry);
     }
 
     fim_node node;
     directory *contents = NULL;
-    fim_walk_entry entry = {.path = w->path};
-    entry.status = open_entry(w, dir, current, &node, &entry.not_entered, &contents);
+    entry.status = open_entry(w, dir, current, &node, &entry, &contents);
     if (entry.status == FIM_OK) {
         entry.node = contents != NULL ? &contents->node : &node;
     }
@@ -213,6 +233,7 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
 
     if (contents != NULL) {
         contents->path_length = length;
+        contents->depth = dir->depth + 1;
         step key = {.name = current->name, .is_contents = true};
         step *later = bsearch(&key, dir->steps, dir->step_count, sizeof *dir->steps, compare_steps);
         if (later != NULL) { /* always true: this entry was listed as a directory */

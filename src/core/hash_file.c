@@ -72,3 +72,22 @@ fim_status fim_hash_node(fim_node *node, fim_algorithm algorithm, char text[FIM_
     free(buffer);
     return status;
 }
+
+fim_status fim_hash_with_retry(const fim_node *parent, const char *name,
+                               const fim_open_options *options, bool already_retried,
+                               fim_node *node, fim_algorithm algorithm,
+                               char text[FIM_DIGEST_TEXT_SIZE]) {
+    fim_status status = fim_hash_node(node, algorithm, text);
+    if (!fim_status_is_change(status) || already_retried) {
+        return status;
+    }
+    (void)fim_fs_close(node); /* only read from, so nothing can be lost */
+    status = fim_fs_open_at(parent, name, options, node);
+    if (status != FIM_OK) {
+        return status;
+    }
+    if (node->metadata.type != FIM_TYPE_REGULAR) {
+        return FIM_ERR_CHANGED; /* something else has taken its place */
+    }
+    return fim_hash_node(node, algorithm, text);
+}

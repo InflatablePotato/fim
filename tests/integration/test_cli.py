@@ -449,6 +449,18 @@ class CliTest(unittest.TestCase):
         self.assertRegex(stderr, r"\Afim: root/[d/]+: too many open files\n\Z")
         self.assertEqual((code, stdout), (3, ""))
 
+    def test_max_depth(self):
+        self.mkdir("root", "root/a", "root/a/b", "root/a/b/c")
+        digest = self.write("root/a/b/c/deep", b"deep")
+        top = self.write("root/z", b"z")
+        not_entered = "directory at the maximum depth (not entered)"
+        last = block("root/z", top)
+        self.check_tree(["--max-depth", "1", "root"], [type_block("root/a", not_entered), last])
+        self.check_tree(["--max-depth=2", "root"], [type_block("root/a/b", not_entered), last])
+        for depth in ("4", "4294967295"):
+            expected = [block("root/a/b/c/deep", digest), last]
+            self.check_tree(["--max-depth", depth, "root"], expected)
+
     # Special files
 
     @unittest.skipIf(WINDOWS, "no FIFOs or socket files that Python can create on Windows")
@@ -696,16 +708,50 @@ class CliTest(unittest.TestCase):
         with open(self.path("root/busy"), "rb"):  # a reader does not matter
             self.check_tree(["root/busy"], [block("root/busy", sha256(b"busy"))])
 
-    @unittest.skipUnless(LINUX, "needs /proc and /sys")
-    def test_size_differs_from_content(self):
-        with open("/proc/version", "rb") as file:
-            digest = sha256(file.read())
-        self.assertEqual(os.path.getsize("/proc/version"), 0)
-        self.check_ok(["hash", "/proc/version"], block("/proc/version", digest))
-        # Claims a whole page but holds a few bytes, and its metadata does not change.
-        name = "/sys/kernel/uevent_seqnum"
-        self.assertEqual(os.path.getsize(name), os.sysconf("SC_PAGE_SIZE"))
-        self.check_tree([name], [], [f"[CHG] {name}: changed while being hashed"])
+    def test_retry_after_change(self):
+        """A file that changes once is hashed again, and the new content is what counts."""
+        self.mkdir("root")
+        self.write("root/file", b"old")
+        # The writer comes first, because on Windows nobody can open it for writing after fim.
+        with open(self.path("root/file"), "ab") as file:
+            walk = Walk(self, "retry")
+            walk.pause_at("file")
+            file.write(b" and new")
+        self.assertEqual(walk.resume(), ["sha256:" + sha256(b"old and new"), "-"])
+        walk.finish()
+
+    def test_retry_finds_other_object(self):
+        self.mkdir("root")
+        self.write("root/file", b"old")
+        with open(self.path("root/file"), "ab") as file:
+            walk = Walk(self, "retry")
+            walk.pause_at("file")
+            file.write(b" and new")
+        os.remove(self.path("root/file"))
+        self.mkdir("root/file")
+        self.assertEqual(walk.resume(), ["changed while being hashed", "-"])
+        walk.finish()
+
+    # Pseudo-filesystems
+
+    @unittest.skipUnless(LINUX, "only Linux has these filesystems")
+    def test_pseudo_filesystems(self):
+        self.mkdir("root")
+        names = ["/proc/version", "/sys/kernel/uevent_seqnum"]
+        names += [
+            name
+            for name in ["/sys/fs/cgroup/cgroup.controllers", "/sys/kernel/debug/sleep_time"]
+            if os.access(name, os.R_OK)
+        ]
+        for name in names:
+            with self.subTest(name=name):
+                self.check_tree([name], [], [f"[SKIP] {name}: pseudo-filesystem"])
+        # Inside a directory this is not an error. A link is judged by what it leads to.
+        os.symlink("/proc/version", self.path("root/link"))
+        other = self.write("root/other", b"other")
+        code, stdout, stderr = self.run_fim("hash", "--follow-symlinks", "root")
+        self.assertEqual(stderr, "fim: [SKIP] root/link: pseudo-filesystem\n")
+        self.assertEqual((code, stdout), (0, block("root/other", other)))
 
     # Cloud placeholders
 
@@ -906,6 +952,7 @@ class CliTest(unittest.TestCase):
             "unknown option: --frobnicate": ["hash", "--frobnicate", "file"],
             "unknown algorithm: md5": ["hash", "-a", "md5", "file"],
             "invalid exclusion pattern: !keep": ["hash", "-e", "!keep", "file"],
+            "invalid depth (must be a number from 1): 0": ["hash", "--max-depth", "0", "file"],
             "no files given": ["hash"],
             "no command given": [],
         }

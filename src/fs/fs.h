@@ -14,6 +14,7 @@
 #include "core/status.h"
 
 typedef enum {
+    FIM_TYPE_UNKNOWN, /* could not be examined */
     FIM_TYPE_REGULAR,
     FIM_TYPE_DIRECTORY,
     FIM_TYPE_SYMLINK, /* also Windows junctions and other reparse points that act as links */
@@ -70,7 +71,12 @@ typedef struct {
  *
  * The object is looked up once to find its type and again to open it. If the opened object is not
  * the one that was classified, returns FIM_ERR_CHANGED. A cloud placeholder is not opened for
- * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE.
+ * reading unless options->include_offline is set; the result is then FIM_ERR_OFFLINE. A regular
+ * file on a Linux pseudo-filesystem (proc, sysfs, debugfs, cgroup) is never read:
+ * FIM_ERR_PSEUDO_FS.
+ *
+ * On failure the node is not open and needs no fim_fs_close. If the object could be examined before
+ * the failure, node->metadata describes it; otherwise its type is FIM_TYPE_UNKNOWN.
  *
  * On Windows nobody can write to, rename or delete a file while the node is open, unless
  * node->writers_allowed is set. On success the caller calls fim_fs_close.

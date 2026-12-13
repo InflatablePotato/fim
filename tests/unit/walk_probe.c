@@ -3,7 +3,9 @@
  * change the tree at an exact point. The object has then been opened (and a directory listed), but
  * no content has been read.
  *
- *     walk_probe follow|nofollow <directory>
+ *     walk_probe follow|nofollow|retry <directory>
+ *
+ * "retry" is "nofollow", but hashes a file that changed once more, as the commands do.
  *
  * For each object it prints "<path>", waits for a line on standard input, and then prints
  * "<result>\t<target>". The result is a digest for a file, "-" for anything else, or an error
@@ -35,8 +37,13 @@ static fim_status wait_for_line(void) {
     return c == '\n' ? FIM_OK : FIM_ERR_IO;
 }
 
+typedef struct {
+    const fim_walk_options *options;
+    bool retry;
+} probe_run;
+
 static fim_status visit(void *context, const fim_walk_entry *entry) {
-    (void)context;
+    const probe_run *run = context;
     fim_status status = print_name(entry->path, '\n');
     if (status != FIM_OK || fflush(stdout) != 0) {
         return FIM_ERR_IO;
@@ -50,7 +57,10 @@ static fim_status visit(void *context, const fim_walk_entry *entry) {
     char *path = NULL;
     fim_status result = entry->status;
     if (result == FIM_OK && entry->node->metadata.type == FIM_TYPE_REGULAR) {
-        result = fim_hash_node(entry->node, FIM_ALG_SHA256, digest);
+        result = run->retry
+                     ? fim_hash_with_retry(entry->parent, entry->name, &run->options->open,
+                                           entry->retried, entry->node, FIM_ALG_SHA256, digest)
+                     : fim_hash_node(entry->node, FIM_ALG_SHA256, digest);
     }
     if (result == FIM_OK && entry->node->followed_link && entry->node->is_open) {
         result = fim_fs_handle_path(entry->node, &path);
@@ -72,10 +82,11 @@ int main(int argc, char **argv) {
     fim_status status = FIM_ERR_USAGE;
     if (argc == 3) {
         fim_walk_options options = {.open.follow_symlinks = strcmp(argv[1], "follow") == 0};
+        probe_run run = {.options = &options, .retry = strcmp(argv[1], "retry") == 0};
         fim_node root;
         status = fim_fs_open_at(NULL, argv[2], &(fim_open_options){0}, &root);
         if (status == FIM_OK) {
-            status = fim_walk(&root, &options, visit, NULL);
+            status = fim_walk(&root, &options, visit, &run);
             if (fim_fs_close(&root) != FIM_OK) {
                 status = FIM_ERR_IO;
             }

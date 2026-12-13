@@ -20,6 +20,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 
 static fim_status status_from_errno(int error) {
     switch (error) {
@@ -142,6 +146,36 @@ static bool same_object(const struct stat *a, const struct stat *b) {
            (a->st_mode & S_IFMT) == (b->st_mode & S_IFMT);
 }
 
+/*
+ * The kernel generates the content of these files when they are read, so a digest means nothing.
+ * Asking about the open file, not a path, also covers followed links and mounts of single files.
+ */
+static fim_status check_filesystem(int fd) {
+#ifdef __linux__
+    struct statfs info;
+    int result;
+    do {
+        result = fstatfs(fd, &info);
+    } while (result != 0 && errno == EINTR);
+    if (result != 0) {
+        return status_from_errno(errno);
+    }
+    switch ((uint32_t)info.f_type) { /* its type differs between architectures */
+    case PROC_SUPER_MAGIC:
+    case SYSFS_MAGIC:
+    case DEBUGFS_MAGIC:
+    case CGROUP_SUPER_MAGIC:
+    case CGROUP2_SUPER_MAGIC:
+        return FIM_ERR_PSEUDO_FS;
+    default:
+        return FIM_OK;
+    }
+#else
+    (void)fd;
+    return FIM_OK;
+#endif
+}
+
 fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_open_options *options,
                           fim_node *node) {
     *node = (fim_node){.handle = -1};
@@ -183,12 +217,16 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
         status = status_from_errno(errno);
     } else if (!same_object(&expected, &actual)) {
         status = FIM_ERR_CHANGED;
+    } else {
+        node->metadata = metadata_from_stat(&actual);
+        if (node->metadata.type == FIM_TYPE_REGULAR) {
+            status = check_filesystem(fd);
+        }
     }
     if (status != FIM_OK) {
         (void)close(fd); /* nothing was read; the first error is the useful one */
         return status;
     }
-    node->metadata = metadata_from_stat(&actual);
     node->handle = fd;
     node->is_open = true;
     return FIM_OK;

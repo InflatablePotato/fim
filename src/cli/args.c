@@ -5,26 +5,60 @@
 
 #include "core/exclude.h"
 
+typedef enum {
+    OPTION_ALGORITHM,
+    OPTION_EXCLUDE,
+    OPTION_EXCLUDE_ICASE,
+    OPTION_FOLLOW_SYMLINKS,
+    OPTION_CROSS_MOUNTS,
+    OPTION_INCLUDE_OFFLINE,
+    OPTION_MAX_DEPTH
+} option_id;
+
+/* The commands that accept an option. */
+enum { FOR_HASH = 1 };
+
+typedef struct {
+    option_id id;
+    const char *short_name; /* may be NULL */
+    const char *long_name;
+    bool has_value;
+    unsigned commands;
+} option;
+
+static const option options[] = {
+    {OPTION_ALGORITHM, "-a", "--algorithm", true, FOR_HASH},
+    {OPTION_EXCLUDE, "-e", "--exclude", true, FOR_HASH},
+    {OPTION_EXCLUDE_ICASE, NULL, "--exclude-icase", false, FOR_HASH},
+    {OPTION_FOLLOW_SYMLINKS, NULL, "--follow-symlinks", false, FOR_HASH},
+    {OPTION_CROSS_MOUNTS, NULL, "--cross-mounts", false, FOR_HASH},
+    {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH},
+    {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH},
+};
+
+static const struct {
+    const char *word;
+    fim_command command;
+    unsigned flag; /* 0 if the command takes no arguments at all */
+} commands[] = {
+    {"--help", FIM_COMMAND_HELP, 0},
+    {"--version", FIM_COMMAND_VERSION, 0},
+    {"algorithms", FIM_COMMAND_ALGORITHMS, 0},
+    {"hash", FIM_COMMAND_HASH, FOR_HASH},
+};
+
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
     error->message = message;
     error->subject = subject;
     return FIM_ERR_USAGE;
 }
 
-static fim_status parse_command(const char *word, fim_args *args, fim_args_error *error) {
-    static const struct {
-        const char *word;
-        fim_command command;
-    } commands[] = {
-        {"--help", FIM_COMMAND_HELP},
-        {"--version", FIM_COMMAND_VERSION},
-        {"algorithms", FIM_COMMAND_ALGORITHMS},
-        {"hash", FIM_COMMAND_HASH},
-    };
-
+static fim_status parse_command(const char *word, fim_args *args, unsigned *flag,
+                                fim_args_error *error) {
     for (size_t i = 0; i < sizeof commands / sizeof commands[0]; i++) {
         if (strcmp(word, commands[i].word) == 0) {
             args->command = commands[i].command;
+            *flag = commands[i].flag;
             return FIM_OK;
         }
     }
@@ -32,44 +66,93 @@ static fim_status parse_command(const char *word, fim_args *args, fim_args_error
 }
 
 /*
- * Matches argv[*index] against an option that takes a value, written "-x value", "--name value" or
- * "--name=value". *value is NULL if it is another option.
+ * Finds the option in argv[*index] and its value, written "-x value", "--name value" or
+ * "--name=value". Moves *index to the last argument used.
  */
-static fim_status option_value(int argc, char **argv, int *index, const char *short_name,
-                               const char *long_name, const char **value, fim_args_error *error) {
+static fim_status find_option(int argc, char **argv, int *index, const option **found,
+                              const char **value, fim_args_error *error) {
     const char *arg = argv[*index];
-    size_t length = strlen(long_name);
     *value = NULL;
-    if (strncmp(arg, long_name, length) == 0 && arg[length] == '=') {
-        *value = arg + length + 1;
+    for (size_t i = 0; i < sizeof options / sizeof options[0]; i++) {
+        const option *candidate = &options[i];
+        size_t length = strlen(candidate->long_name);
+        *found = candidate;
+        if (candidate->has_value && strncmp(arg, candidate->long_name, length) == 0 &&
+            arg[length] == '=') {
+            *value = arg + length + 1;
+            return FIM_OK;
+        }
+        if (strcmp(arg, candidate->long_name) != 0 &&
+            (candidate->short_name == NULL || strcmp(arg, candidate->short_name) != 0)) {
+            continue;
+        }
+        if (candidate->has_value) {
+            if (*index + 1 == argc) {
+                return usage_error(error, "missing value for option", arg);
+            }
+            *value = argv[++*index];
+        }
         return FIM_OK;
     }
-    if (strcmp(arg, short_name) != 0 && strcmp(arg, long_name) != 0) {
-        return FIM_OK;
+    return usage_error(error, "unknown option", arg);
+}
+
+/* Accepts only digits, so that signs, spaces and other bases are errors. */
+static bool parse_depth(const char *text, uint32_t *depth) {
+    uint64_t number = 0;
+    for (const char *c = text; *c != '\0'; c++) {
+        if (*c < '0' || *c > '9') {
+            return false;
+        }
+        number = 10 * number + (uint64_t)(*c - '0');
+        if (number > UINT32_MAX) {
+            return false;
+        }
     }
-    if (*index + 1 == argc) {
-        return usage_error(error, "missing value for option", arg);
+    *depth = (uint32_t)number;
+    return number > 0; /* also rejects an empty text */
+}
+
+static fim_status apply_option(option_id id, const char *value, fim_args *args,
+                               fim_args_error *error) {
+    switch (id) {
+    case OPTION_ALGORITHM:
+        if (fim_algorithm_from_name(value, &args->algorithm) != FIM_OK) {
+            return usage_error(error, "unknown algorithm", value);
+        }
+        break;
+    case OPTION_EXCLUDE: {
+        fim_status status = fim_exclude_check(value);
+        if (status != FIM_OK) {
+            return status == FIM_ERR_USAGE ? usage_error(error, "invalid exclusion pattern", value)
+                                           : status;
+        }
+        args->excludes[args->exclude_count++] = value;
+        break;
     }
-    *value = argv[++*index];
+    case OPTION_EXCLUDE_ICASE:
+        args->exclude_ignore_case = true;
+        break;
+    case OPTION_FOLLOW_SYMLINKS:
+        args->follow_symlinks = true;
+        break;
+    case OPTION_CROSS_MOUNTS:
+        args->cross_mounts = true;
+        break;
+    case OPTION_INCLUDE_OFFLINE:
+        args->include_offline = true;
+        break;
+    case OPTION_MAX_DEPTH:
+        if (!parse_depth(value, &args->max_depth)) {
+            return usage_error(error, "invalid depth (must be a number from 1)", value);
+        }
+        break;
+    }
     return FIM_OK;
 }
 
-static bool parse_flag(const char *arg, fim_args *args) {
-    if (strcmp(arg, "--follow-symlinks") == 0) {
-        args->follow_symlinks = true;
-    } else if (strcmp(arg, "--cross-mounts") == 0) {
-        args->cross_mounts = true;
-    } else if (strcmp(arg, "--include-offline") == 0) {
-        args->include_offline = true;
-    } else if (strcmp(arg, "--exclude-icase") == 0) {
-        args->exclude_ignore_case = true;
-    } else {
-        return false;
-    }
-    return true;
-}
-
-static fim_status parse_hash(int argc, char **argv, fim_args *args, fim_args_error *error) {
+static fim_status parse_arguments(int argc, char **argv, unsigned command, fim_args *args,
+                                  fim_args_error *error) {
     bool options_ended = false;
 
     for (int i = 2; i < argc; i++) {
@@ -84,36 +167,24 @@ static fim_status parse_hash(int argc, char **argv, fim_args *args, fim_args_err
             options_ended = true;
             continue;
         }
-        if (parse_flag(arg, args)) {
-            continue;
-        }
-
+        const option *found;
         const char *value;
-        fim_status status = option_value(argc, argv, &i, "-a", "--algorithm", &value, error);
+        fim_status status = find_option(argc, argv, &i, &found, &value, error);
+        if (status == FIM_OK && (found->commands & command) == 0) {
+            status = usage_error(error, "option not accepted by this command", arg);
+        }
+        if (status == FIM_OK) {
+            status = apply_option(found->id, value, args, error);
+        }
         if (status != FIM_OK) {
             return status;
         }
-        if (value != NULL) {
-            if (fim_algorithm_from_name(value, &args->algorithm) != FIM_OK) {
-                return usage_error(error, "unknown algorithm", value);
-            }
-            continue;
-        }
-        status = option_value(argc, argv, &i, "-e", "--exclude", &value, error);
-        if (status != FIM_OK) {
-            return status;
-        }
-        if (value == NULL) {
-            return usage_error(error, "unknown option", arg);
-        }
-        status = fim_exclude_check(value);
-        if (status != FIM_OK) {
-            return status == FIM_ERR_USAGE ? usage_error(error, "invalid exclusion pattern", value)
-                                           : status;
-        }
-        args->excludes[args->exclude_count++] = value;
     }
+    return FIM_OK;
+}
 
+/* Checks what a command needs, once everything has been parsed. */
+static fim_status check_arguments(const fim_args *args, fim_args_error *error) {
     if (args->file_count == 0) {
         return usage_error(error, "no files given", NULL);
     }
@@ -127,11 +198,12 @@ fim_status fim_args_parse(int argc, char **argv, fim_args *args, fim_args_error 
     if (argc < 2) {
         return usage_error(error, "no command given", NULL);
     }
-    fim_status status = parse_command(argv[1], args, error);
+    unsigned command = 0;
+    fim_status status = parse_command(argv[1], args, &command, error);
     if (status != FIM_OK) {
         return status;
     }
-    if (args->command != FIM_COMMAND_HASH) {
+    if (command == 0) {
         return argc > 2 ? usage_error(error, "unexpected argument", argv[2]) : FIM_OK;
     }
 
@@ -141,7 +213,10 @@ fim_status fim_args_parse(int argc, char **argv, fim_args *args, fim_args_error 
         fim_args_free(args);
         return FIM_ERR_NO_MEMORY;
     }
-    status = parse_hash(argc, argv, args, error);
+    status = parse_arguments(argc, argv, command, args, error);
+    if (status == FIM_OK) {
+        status = check_arguments(args, error);
+    }
     if (status != FIM_OK) {
         fim_args_free(args);
     }

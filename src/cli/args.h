@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "core/status.h"
 #include "crypto/digest.h"
@@ -21,6 +22,7 @@ typedef struct {
     bool cross_mounts;
     bool include_offline;
     bool exclude_ignore_case;
+    uint32_t max_depth; /* 0 if not given */
     const char **files; /* points into argv */
     size_t file_count;
     const char **excludes; /* valid patterns; points into argv */
