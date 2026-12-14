@@ -16,7 +16,9 @@ typedef enum {
     OPTION_OUTPUT,
     OPTION_FORCE,
     OPTION_BASELINE,
-    OPTION_TARGET
+    OPTION_TARGET,
+    OPTION_FORMAT,
+    OPTION_REPORT
 } option_id;
 
 /* The commands that accept an option. */
@@ -39,9 +41,11 @@ static const option options[] = {
     {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT},
     {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH | FOR_INIT},
     {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT},
-    {OPTION_FORCE, NULL, "--force", false, FOR_INIT},
+    {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN},
     {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
     {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
+    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN},
+    {OPTION_REPORT, NULL, "--report", true, FOR_SCAN},
 };
 
 static const struct {
@@ -121,6 +125,18 @@ static bool parse_depth(const char *text, uint32_t *depth) {
     return number > 0; /* also rejects an empty text */
 }
 
+static bool parse_format(const char *name, fim_format *format) {
+    static const char *const names[] = {
+        [FIM_FORMAT_TEXT] = "text", [FIM_FORMAT_JSON] = "json", [FIM_FORMAT_CSV] = "csv"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (strcmp(name, names[i]) == 0) {
+            *format = (fim_format)i;
+            return true;
+        }
+    }
+    return false;
+}
+
 static fim_status apply_option(option_id id, const char *value, fim_args *args,
                                fim_args_error *error) {
     switch (id) {
@@ -167,6 +183,14 @@ static fim_status apply_option(option_id id, const char *value, fim_args *args,
         break;
     case OPTION_TARGET:
         args->target = value;
+        break;
+    case OPTION_FORMAT:
+        if (!parse_format(value, &args->format)) {
+            return usage_error(error, "unknown format", value);
+        }
+        break;
+    case OPTION_REPORT:
+        args->report = value;
         break;
     }
     return FIM_OK;
@@ -239,6 +263,9 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     }
     if (args->command == FIM_COMMAND_SCAN && args->baseline == NULL) {
         return usage_error(error, "no baseline given (use --baseline)", NULL);
+    }
+    if (args->format == FIM_FORMAT_CSV) {
+        return usage_error(error, "this command cannot write the format", "csv");
     }
     if (args->command == FIM_COMMAND_INFO) {
         args->baseline = args->files[0];

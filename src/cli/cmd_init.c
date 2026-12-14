@@ -13,6 +13,7 @@
 #include "core/path.h"
 #include "core/walk.h"
 #include "crypto/random.h"
+#include "reporting/text.h"
 #include "version.h"
 
 typedef struct {
@@ -62,23 +63,6 @@ static fim_status record_entry(void *context, const fim_walk_entry *object) {
                         entry.reason == FIM_SKIP_PLACEHOLDER ? FIM_ERR_OFFLINE : FIM_ERR_PSEUDO_FS);
     }
     return fim_baseline_append(run->baseline, &entry);
-}
-
-static fim_status copy_host_name(char **host) {
-    char *name;
-    fim_status status = fim_fs_host_name(&name);
-    if (status != FIM_OK) {
-        return status;
-    }
-    /* It is only shown to people, so bytes that are not valid text can be replaced. */
-    fim_path_text text;
-    status = fim_path_encode(name[0] == '\0' ? "unknown" : name, false, &text);
-    free(name);
-    if (status == FIM_OK) {
-        status = fim_copy_text(text.path != NULL ? text.path : text.path_display, host);
-        fim_path_text_free(&text);
-    }
-    return status;
 }
 
 /*
@@ -188,7 +172,7 @@ static fim_status make_header(const fim_args *args, const char *root, const fim_
         status = fim_copy_text(created, &baseline->created);
     }
     if (status == FIM_OK) {
-        status = copy_host_name(&baseline->host);
+        status = fim_copy_host_name(&baseline->host);
     }
     if (status == FIM_OK) {
         status = fim_copy_text(root, &baseline->root);
@@ -270,16 +254,13 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
         run.output = options->exclude_file_count > 0 ? options->exclude_files[0] : NULL;
     }
     if (status == FIM_OK) {
-        (void)puts("Creating baseline...");
-        status = fim_print_field("Target:", absolute);
-        (void)printf("%-13s%s\n", "Algorithm:", fim_algorithm_label(baseline.algorithm));
-    }
-    if (status == FIM_OK) {
-        status = fim_print_options(&baseline.options);
-    }
-    if (status == FIM_OK) {
         subject = "standard output";
-        status = fim_flush_stdout();
+        fim_buffer header = {0};
+        fim_buffer_add(&header, "Creating baseline...\n");
+        fim_text_field(&header, "Target:", absolute);
+        fim_text_field(&header, "Algorithm:", fim_algorithm_label(baseline.algorithm));
+        fim_text_options(&header, &baseline.options);
+        status = fim_buffer_print(&header);
     }
     if (status == FIM_OK) {
         subject = args->files[0];
@@ -317,7 +298,7 @@ int fim_run_init(const fim_args *args) {
         }
     }
     fim_output *output;
-    fim_status status = fim_output_open(args->output, args->force, &output);
+    fim_status status = fim_output_open(args->output, args->force, false, &output);
     if (status != FIM_OK) {
         fim_print_message(args->output, fim_status_message(status));
         return fim_status_exit_code(status);

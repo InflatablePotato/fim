@@ -18,14 +18,18 @@ typedef enum {
     FIM_COMMAND_INFO
 } fim_command;
 
+typedef enum { FIM_FORMAT_TEXT, FIM_FORMAT_JSON, FIM_FORMAT_CSV } fim_format;
+
 typedef struct {
     fim_command command;
     fim_algorithm algorithm;
     bool algorithm_given;
     bool force;
-    const char *output;   /* NULL if not given, like the next two; these point into argv */
+    const char *output;   /* NULL if not given, like the next three; these point into argv */
     const char *baseline; /* also set for info, whose only argument it is */
     const char *target;
+    const char *report;
+    fim_format format; /* of standard output */
     bool follow_symlinks;
     bool cross_mounts;
     bool include_offline;

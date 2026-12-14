@@ -620,7 +620,8 @@ static fim_status check_output(fim_output *output) {
     return status;
 }
 
-fim_status fim_output_open(const char *path, bool replace, fim_output **output) {
+fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output) {
+    (void)owner_only; /* always */
     *output = NULL;
     char *directory = NULL;
     const char *name;

@@ -20,6 +20,7 @@ import time
 import unittest
 
 from baseline_cases import BaselineCases
+from report_cases import ReportCases
 
 if os.name == "nt":
     import _winapi
@@ -132,7 +133,7 @@ class Walk:
         self.test.assertEqual((stdout, stderr, self.process.returncode), ("", "", 0))
 
 
-class CliTest(BaselineCases, unittest.TestCase):
+class CliTest(BaselineCases, ReportCases, unittest.TestCase):
     fim = None
     probe = None
 

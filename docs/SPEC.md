@@ -605,7 +605,7 @@ The signature covers the exact bytes of the baseline file. A compact binary form
 
 ### 6.6 JSON output and reports
 
-`scan` and `diff` write the same format to standard output (`--format json`) and to a report. Paths follow section 6.1: a field `path` can be `path_b64` with `path_display` instead, and likewise for the other fields that hold a path.
+`scan` and `diff` write the same format to standard output (`--format json`) and to a report. Paths follow section 6.1: a field `path` can be `path_b64` with `path_display` instead, and likewise for the other fields that hold a path. Because a report can mix paths from two platforms, the base64 here always holds the bytes of the name in UTF-8, with an unpaired surrogate as the three bytes it would have, also on Windows.
 
 | Field | Meaning |
 | --- | --- |
@@ -616,6 +616,7 @@ The signature covers the exact bytes of the baseline file. A compact binary form
 | `target` | Scanned directory; only for `scan` |
 | `baseline`, `new_baseline` | `file`, `id`, `created`, `signature` (`not_checked` until Milestone 5), `platform`, `root`, `algorithm`, `options` as in the header, and `no_digest` with the numbers `error`, `cloud_placeholder` and `pseudo_filesystem`. `new_baseline` is only for `diff` |
 | `scan_exclude`, `scan_exclude_icase` | Patterns given only to this scan, each with `pattern` and `hits`; only for `scan` |
+| `scan_xattr_names` | Names of the extended attributes that this scan collected; only for `scan` |
 | `includes_unchanged` | `true` on standard output, `false` in a report, which lists only entries that are not OK |
 | `counts` | `unchanged`, `modified`, `metadata`, `renamed`, `created`, `deleted`, `errors`, `changing`, `skipped`, and `excluded` by the baseline |
 | `conditions` | `differences` and `incomplete`, both boolean; `options_differ`, the names of options (or `algorithm`) that differ; `entries_with_streams`, which were not compared |

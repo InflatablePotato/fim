@@ -783,7 +783,41 @@ struct fim_output {
     wchar_t *path;      /* of the file, with the long-path prefix */
     size_t name_offset; /* of the name in path */
     bool replace;
+    PSECURITY_DESCRIPTOR security; /* NULL: inherited from the directory */
 };
+
+/*
+ * Makes a descriptor that gives access only to the user that runs FIM, and inherits nothing. The
+ * user is named, because the owner of new files can be the group of administrators.
+ */
+static fim_status make_owner_only(PSECURITY_DESCRIPTOR *security) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return status_from_win32(GetLastError());
+    }
+    union { /* for the alignment */
+        TOKEN_USER user;
+        BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+    DWORD size;
+    LPWSTR sid = NULL;
+    fim_status status = FIM_OK;
+    if (!GetTokenInformation(token, TokenUser, &info, sizeof info, &size) ||
+        !ConvertSidToStringSidW(info.user.User.Sid, &sid)) {
+        status = status_from_win32(GetLastError());
+    }
+    (void)CloseHandle(token);
+    if (status != FIM_OK) {
+        return status;
+    }
+    wchar_t text[FIM_SID_TEXT_SIZE + 32];
+    (void)swprintf(text, sizeof text / sizeof text[0], L"D:P(A;;FA;;;%ls)", sid);
+    (void)LocalFree(sid);
+    return ConvertStringSecurityDescriptorToSecurityDescriptorW(text, SDDL_REVISION_1, security,
+                                                                NULL)
+               ? FIM_OK
+               : status_from_win32(GetLastError());
+}
 
 static fim_status create_temporary(const fim_output *output, HANDLE *handle) {
     *handle = INVALID_HANDLE_VALUE;
@@ -800,8 +834,11 @@ static fim_status create_temporary(const fim_output *output, HANDLE *handle) {
     memcpy(path, output->path, output->name_offset * sizeof *path);
     (void)swprintf(path + output->name_offset, NAME_ROOM, L".fim-%016llx.tmp",
                    (unsigned long long)number);
+    SECURITY_ATTRIBUTES attributes = {.nLength = sizeof attributes,
+                                      .lpSecurityDescriptor = output->security};
     *handle =
-        CreateFileW(path, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        CreateFileW(path, GENERIC_WRITE | DELETE, 0, output->security != NULL ? &attributes : NULL,
+                    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*handle == INVALID_HANDLE_VALUE) {
         status = status_from_win32(GetLastError());
     }
@@ -889,14 +926,17 @@ static fim_status open_output_directory(const char *path, fim_output *output) {
     return status;
 }
 
-fim_status fim_output_open(const char *path, bool replace, fim_output **output) {
+fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output) {
     *output = NULL;
     fim_output *result = calloc(1, sizeof *result);
     if (result == NULL) {
         return FIM_ERR_NO_MEMORY;
     }
     result->replace = replace;
-    fim_status status = open_output_directory(path, result);
+    fim_status status = owner_only ? make_owner_only(&result->security) : FIM_OK;
+    if (status == FIM_OK) {
+        status = open_output_directory(path, result);
+    }
     if (status == FIM_OK) {
         status = check_output(result);
     }
@@ -978,6 +1018,7 @@ void fim_output_close(fim_output *output) {
         return;
     }
     (void)fim_fs_close(&output->directory); /* only a directory, so nothing can be lost */
+    (void)LocalFree(output->security);
     free(output->path);
     free(output);
 }

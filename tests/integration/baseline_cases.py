@@ -172,7 +172,8 @@ class BaselineCases:
             1,
         )
         dot = " \N{MIDDLE DOT} "
-        counts = ["Unchanged 4", "Modified 2", "Metadata 1", "Created 1", "Deleted 2"]
+        counts = ["Unchanged 4", "Modified 2", "Metadata 1", "Renamed 0"]
+        counts += ["Created 1", "Deleted 2"]
         counts += ["Errors 0", "Changing 0", "Skipped 0"]
         self.assertIn("\n" + dot.join(counts) + "\n", stdout)
 

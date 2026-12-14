@@ -65,6 +65,8 @@ target_link_libraries(utf8proc PRIVATE fim_sanitizers)
 add_library(fim_core STATIC
   src/baseline/baseline.c
   src/baseline/compare.c
+  src/baseline/findings.c
+  src/baseline/json.c
   src/baseline/read.c
   src/baseline/record.c
   src/baseline/write.c
@@ -76,6 +78,7 @@ add_library(fim_core STATIC
   src/cli/cmd_scan.c
   src/cli/commands.c
   src/cli/output.c
+  src/cli/report_file.c
   src/core/clock.c
   src/core/exclude.c
   src/core/hash_file.c
@@ -87,6 +90,9 @@ add_library(fim_core STATIC
   src/crypto/base64.c
   src/crypto/digest.c
   src/crypto/random.c
+  src/reporting/buffer.c
+  src/reporting/report.c
+  src/reporting/text.c
 )
 if(WIN32)
   target_sources(fim_core PRIVATE src/fs/fs_win32.c)

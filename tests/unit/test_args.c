@@ -117,8 +117,18 @@ static void test_baseline_commands(void) {
     CHECK_STR(args.target, "dir");
     check_usage_error(PARSE("scan"), "no baseline given (use --baseline)", NULL);
     check_usage_error(PARSE("scan", "-b", "x", "dir"), "unexpected argument", "dir");
-    check_usage_error(PARSE("scan", "-b", "x", "--force"), "option not accepted by this command",
-                      "--force");
+    CHECK(args.format == FIM_FORMAT_TEXT && args.report == NULL);
+    CHECK(PARSE("scan", "-b", "x", "-f", "json", "--report", "r.json", "--force") == FIM_OK);
+    CHECK(args.format == FIM_FORMAT_JSON && args.force);
+    CHECK_STR(args.report, "r.json");
+    CHECK(PARSE("scan", "-b", "x", "--format=text") == FIM_OK && args.format == FIM_FORMAT_TEXT);
+    check_usage_error(PARSE("scan", "-b", "x", "-f", "xml"), "unknown format", "xml");
+    check_usage_error(PARSE("scan", "-b", "x", "-f", "csv"), "this command cannot write the format",
+                      "csv");
+    check_usage_error(PARSE("scan", "-b", "x", "-o", "y"), "option not accepted by this command",
+                      "-o");
+    check_usage_error(PARSE("init", "-o", "x", "a", "--format", "json"),
+                      "option not accepted by this command", "--format");
     static char *const recorded[] = {"--follow-symlinks", "--cross-mounts", "--include-offline"};
     for (size_t i = 0; i < sizeof recorded / sizeof recorded[0]; i++) {
         check_usage_error(PARSE("scan", "-b", "x", recorded[i]),

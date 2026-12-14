@@ -152,10 +152,13 @@ void fim_fs_list_free(fim_dir_list *list);
  *
  * If path names an existing file in another spelling, such as "A" for "a" where case does not
  * matter, the file keeps the name that it has.
+ *
+ * On POSIX only the owner can ever read the file. On Windows it inherits the permissions of the
+ * directory, unless owner_only is set.
  */
 typedef struct fim_output fim_output;
 
-fim_status fim_output_open(const char *path, bool replace, fim_output **output);
+fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output);
 
 /* The open directory that will contain the file. */
 const fim_node *fim_output_directory(const fim_output *output);
@@ -166,8 +169,7 @@ fim_status fim_output_name(const fim_output *output, char **name);
 /*
  * Writes data to a temporary file, flushes it to the disk and gives it its name. If that fails, a
  * file that already had the name is unchanged and nothing is left behind. Returns FIM_ERR_EXISTS if
- * such a file has appeared since fim_output_open and replace was not set. Only the owner can read
- * the file on POSIX; on Windows it inherits the permissions of the directory.
+ * such a file has appeared since fim_output_open and replace was not set.
  */
 fim_status fim_output_commit(fim_output *output, const void *data, size_t size);
 

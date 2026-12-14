@@ -17,4 +17,7 @@
 fim_status fim_record_object(const fim_walk_entry *object, const fim_open_options *open,
                              fim_algorithm algorithm, bool read_content, fim_entry *entry);
 
+/* Finds the name of this computer, as valid text. The caller frees *host. */
+fim_status fim_copy_host_name(char **host);
+
 #endif

@@ -47,6 +47,12 @@ const char *fim_status_message(fim_status status);
 
 int fim_status_exit_code(fim_status status);
 
+/*
+ * Combines the codes of two parts of the work: 5 > 4 > 3 > 1 > 0, spec section 7.3. A usage error
+ * (2) ends a command before there is anything to combine it with, so it wins.
+ */
+int fim_exit_code_worst(int a, int b);
+
 /* True if FIM deliberately did not read a file: a placeholder or a file on a pseudo-filesystem. */
 bool fim_status_is_skip(fim_status status);
 
