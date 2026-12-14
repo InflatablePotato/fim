@@ -209,17 +209,19 @@ class SigningCases:
                 self.assertTrue(ready, shown)
                 shown += os.read(master, 4096)
             os.write(master, answer)
-        output, _ = process.communicate(timeout=60)
-        while select.select([master], [], [], 0)[0]:
-            try:
+        # macOS lets no process exit before what it wrote to its terminal has been read.
+        deadline = time.monotonic() + 60
+        ended = False
+        while not ended:
+            self.assertLess(time.monotonic(), deadline, shown)
+            ended = process.poll() is not None  # before the last look at the terminal
+            while select.select([master], [], [], 0.05)[0]:
                 data = os.read(master, 4096)
-            except OSError:
-                break
-            if not data:
-                break
-            shown += data
+                if not data:
+                    break
+                shown += data
         os.close(slave)
-        return json.loads(output), shown
+        return json.loads(process.stdout.read()), shown
 
     @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
     def test_passphrase_from_terminal(self):
