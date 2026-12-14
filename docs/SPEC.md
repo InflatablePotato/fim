@@ -1,12 +1,12 @@
 # FIM — File Integrity Monitor: Revised Specification
 
-Version 0.4 · Dec 13, 2026
+Version 0.5 · Dec 14, 2026
 
-FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settled the details of baseline format v1 and of the exit codes of `scan`; version 0.4 settles `verify`, `diff`, `export`, renames, JSON output and reports.
+FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settled the details of baseline format v1 and of the exit codes of `scan`; version 0.4 settled `verify`, `diff`, `export`, renames, JSON output and reports; version 0.5 settles signatures, keys and alternate data streams.
 
 | Field | Value |
 | --- | --- |
-| Document version | 0.4 |
+| Document version | 0.5 |
 | Status | Revised proposal |
 | Application type | Command-line security utility |
 | Primary language | C17 |
@@ -83,7 +83,7 @@ FIM detects changes made by anyone who cannot also tamper with the baseline, the
 2. Keep the private key offline, on a separate machine or hardware token.
 3. Store the binary, baseline, signature and public key on read-only or removable media.
 4. Scan from that media, or boot the host from trusted media and scan its disk.
-5. Pin the expected baseline ID with `--expect-id` to block rollback.
+5. Always pass `--pubkey`, and pin the expected baseline ID with `--expect-id` to block rollback.
 
 ## 3. Primary objectives
 
@@ -180,7 +180,7 @@ Requirements:
 | Label | Status | Meaning |
 | --- | --- | --- |
 | `[OK]` | Unchanged | Content and recorded metadata match |
-| `[MOD]` | Modified | Content hash, type of object or text of a link differs |
+| `[MOD]` | Modified | Content hash, type of object, text of a link or an alternate data stream differs |
 | `[META]` | Metadata changed | Content matches; permissions, owner, extended attributes, hard-link count, timestamps or the destination of a followed link differ |
 | `[NEW]` | Created | Path not in the baseline; or, shown as "no baseline digest", a file that can be read now but was an error or skipped when the baseline was made, so its content was never verified |
 | `[DEL]` | Deleted | Path in the baseline, confirmed absent; also one that was an error in the baseline |
@@ -192,6 +192,8 @@ Requirements:
 A path is `[DEL]` only if its absence is confirmed. If a parent directory cannot be read or is not entered, everything the baseline has below it is `[ERR]`. This also holds for entries that were an error or skipped when the baseline was made. If an entry that was an error is `[DEL]`, the recorded error is shown too, and the scan still exits 3, because nobody knows what the file contained.
 
 For an entry that was an error, the metadata is compared, including the size. A field that could not be obtained on one side is not a difference. If the object still cannot be read, a difference makes it `[META]`, with the fields and the recorded error, instead of `[SKIP]`; the exit code is still 3. If it can be read now, it is `[NEW]`, "no baseline digest", with the fields that changed. If its type is different, it is `[MOD]`.
+
+On Windows, a file or directory whose alternate data streams differ is `[MOD]`, also if its main content is the same. Each stream is named with what happened to it and its size: `[MOD]  setup.exe (stream added: payload.exe, 73728 bytes)`. If the main content differs too, `content` comes first. A probable rename lists such changes as well. Streams are compared only if both sides have the field `streams`. If only one has it, because the baseline was made by a version before 0.5 or on another platform, or because one filesystem has no streams, the summary says for how many entries they were not compared, and the scan exits 3.
 
 The modification time, size and link count of a directory are recorded but not compared, because they change whenever something is added to it. The scanned root itself has no entry.
 
@@ -263,7 +265,7 @@ Every line is checked, and the most serious code wins (section 7.3).
 
 ### 4.5 Baseline comparison
 
-`fim diff old.fim new.fim` compares two baselines without touching the filesystem. Both must use the same algorithm; otherwise only metadata, including the size, and presence are compared, no renames are inferred and a warning is printed. If both are signed, both signatures are verified first.
+`fim diff old.fim new.fim` compares two baselines without touching the filesystem. Both must use the same algorithm; otherwise only metadata, including the size, and presence are compared, no renames are inferred and a warning is printed. With `--pubkey`, both must be signed with that key, and both signatures are verified before either baseline is parsed. `--expect-id` and `--not-before` describe one baseline, so `diff` does not accept them.
 
 The labels, renames and exit codes are those of `scan`, with the new baseline in the place of the filesystem. In addition, `diff` exits 3 if the algorithms differ, or any option that affects which files or fields are compared: `exclude`, `exclude_files`, `exclude_icase`, `follow_symlinks`, `cross_mounts`, `include_offline`, `max_depth` or `xattr_names`. The summary names those that differ. The order of patterns does not matter, and `exclude_icase` matters only if there are patterns. A path that only one of the baselines can contain, because the other excludes it or did not enter its directory, is `[SKIP]`.
 
@@ -295,12 +297,13 @@ Exclusions are stored in the baseline and reapplied by every scan. `options.excl
 
 - JSON is the original file, byte for byte.
 - CSV has one header line and one line per entry. Names are escaped as in text output: control characters and invalid bytes as `\xNN` and a backslash as `\\`. A `=`, `+`, `-` or `@` at the start of a field that contains a name is also written as `\xNN`, so that a spreadsheet does not run the name of a file as a formula.
-  - The columns of a baseline are `path`, `type`, `status`, `error`, `reason`, `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`, `win_attrs`, `xattr` (`name=base64`), `link_target` and `hash`.
-  - The columns of a report are `result`, `path` (the new one of a rename), `old_path`, `fields`, `old_type`, `new_type`, `error`, `baseline_error` and `reason`.
-  - The values are those of sections 6.3 and 6.6. Lists are separated by `;`, and a field that is absent is empty.
+  - The columns of a baseline are `path`, `type`, `status`, `error`, `reason`, `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`, `win_attrs`, `xattr` (`name=base64`), `link_target`, `hash` and `streams` (`name:size:hash`).
+  - The columns of a report are `result`, `path` (the new one of a rename), `old_path`, `fields`, `old_type`, `new_type`, `error`, `baseline_error`, `reason` and `streams` (`name:change:old_size:new_size`).
+  - The values are those of sections 6.3 and 6.6. Lists are separated by `;`, and a field that is absent is empty. A `;` in the name of a stream is written as `\x3B`; a `:` cannot occur there.
 - A report whose counts, conditions, warnings or exit code do not agree with its entries is invalid.
 - The output file has the permissions of a report (section 5.5), and is never the file that is being read.
-- `streams` cannot be shown as text or CSV before Milestone 5. If a baseline has them, FIM says so and exits 3.
+- As text, each stream of a baseline has a line of its own below its entry.
+- `export` does not verify signatures, and shows `not checked`.
 
 ## 5. Security architecture
 
@@ -315,10 +318,11 @@ Design:
 - Ed25519 signatures through OpenSSL 3's EVP\_PKEY interface. No cryptography is implemented from scratch.
 - The signature is **detached**: `system-baseline.fim.sig` signs the exact bytes of `system-baseline.fim`. No JSON canonicalisation is needed, and the baseline format does not change when signing arrives.
 - The signature file records a format version, the algorithm (`ed25519`), the public-key fingerprint and the signature.
-- `scan`, `diff` and `info` verify the signature before reading any entries. A bad signature stops with exit code 5.
-- `--require-signature` makes an unsigned baseline an error; it is recommended for all scripted use.
+- `scan`, `diff` and `info` verify the signature before parsing the baseline. The file is read into memory once, and the bytes that were verified are the bytes that are parsed.
 
-**Rollback protection.** The baseline ID, creation time and root path sit inside the signed bytes. FIM always prints them, and `--expect-id <id>` or `--not-before <date>` rejects any other baseline.
+**One rule: to verify, pass `--pubkey`.** A valid signature by that key is then required. If the signature file is missing, unreadable, malformed, made with another key or does not match, FIM stops with exit code 5 and shows no results. Without `--pubkey`, nothing is verified. If a signature file exists, FIM then warns that the signature was not checked, and continues.
+
+**Rollback protection.** The baseline ID, creation time and root path sit inside the signed bytes. FIM always prints them. In `scan` and `info`, `--expect-id <id>` rejects any other baseline and `--not-before <date>` any older one, with exit code 4. The date is `YYYY-MM-DD`, which means midnight UTC, or `YYYY-MM-DDTHH:MM:SSZ`. Without `--pubkey` both can be used, but an attacker can edit an unsigned ID or date.
 
 **Key management.**
 
@@ -328,7 +332,13 @@ Design:
 | `fim sign baseline.fim --key signing.key` | Write `baseline.fim.sig` |
 | `fim check-sig baseline.fim --pubkey signing.pub` | Verify a signature on its own |
 
-Keys are stored as PEM. FIM refuses to read a private key whose file permissions allow group or other access (POSIX), or that is readable by other users (Windows ACL check).
+- Keys are stored as PEM: the private key as PKCS#8, encrypted with AES-256-CBC and a key derived by PBKDF2-HMAC-SHA256 with 600,000 iterations, and the public key as SubjectPublicKeyInfo.
+- The public key is written next to the private one. `signing.key` gives `signing.pub`; any other name gets `.pub` added. `keygen` never replaces a file, because a lost private key cannot be recovered.
+- The fingerprint of a key is the SHA-256 digest of its SubjectPublicKeyInfo in DER form. In a signature file it only explains which key was used; it proves nothing.
+- `sign` signs only a valid baseline, and shows its ID, date, host and root.
+- The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL. `keygen --no-passphrase` writes an unencrypted key.
+- FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
+- A key that cannot be used, for whatever reason, is exit code 3. Exit code 5 always means that the signature does not vouch for the baseline.
 
 Hashing and signing are different operations: a hash identifies content; a signature proves who produced it and that it has not changed, provided the private key stays protected.
 
@@ -358,13 +368,15 @@ For every regular file FIM:
 
 On Windows, step 1 first opens the file with the share mode `FILE_SHARE_READ` only, so that no program can write to it while it is hashed. If another program already has it open for writing, this fails with `ERROR_SHARING_VIOLATION`. FIM then opens it with full sharing, hashes it, and reports `[CHG]` with "in use, may have changed", because Windows can delay updating the modification time until the writer closes the file.
 
-This affects other programs. **On Windows, while `hash`, `init` or `scan` is hashing a file, no other program can write to, rename or delete that file**: the attempt fails with a sharing violation. The file is released as soon as it has been hashed. Programs that do not retry, such as some services writing logs, can report errors, so exclude such files or run FIM when they are idle. On Linux and macOS FIM never blocks other programs.
+Alternate data streams are opened and hashed in the same way, each through a handle that is opened relative to that of the file. FIM then lists the streams again. If the list or a stream changed meanwhile, it tries once more and then reports `[CHG]`. If a stream cannot be read, the whole entry is an error.
+
+This affects other programs. **On Windows, while `hash`, `init` or `scan` is hashing a file, no other program can write to, rename or delete that file or the stream being read**: the attempt fails with a sharing violation. The file is released as soon as it has been hashed. Programs that do not retry, such as some services writing logs, can report errors, so exclude such files or run FIM when they are idle. On Linux and macOS FIM never blocks other programs.
 
 FIM never checks a file by path and then opens it by path.
 
 ### 5.4 Metadata recorded
 
-Content is always authoritative; metadata adds context. Each platform records what it can, through one internal abstraction that marks unsupported fields as absent rather than faking them.
+Content is always authoritative; metadata adds context. On Windows, the content of a file or directory includes its alternate data streams (section 6.3). Each platform records what it can, through one internal abstraction that marks unsupported fields as absent rather than faking them.
 
 | Field | Linux | macOS | Windows |
 | --- | --- | --- | --- |
@@ -378,11 +390,10 @@ Content is always authoritative; metadata adds context. Each platform records wh
 | Other extended attributes, SELinux label | Optional, later | Optional, later | No |
 | ACLs | Later | Later | Later |
 | Hidden / system / read-only attributes | No | No | Yes |
-| Alternate data streams | No | No | Listed and hashed, Milestone 5 |
 
 File capabilities are read with `fgetxattr` on the open handle that the content is read from, never by path, so they belong to the file that was hashed. Setting one while the file is hashed moves its change time, so it is noticed. If the attribute is not set (`ENODATA`), `xattr` is `{}`. If the filesystem has no extended attributes (`ENOTSUP`), `xattr` is absent. Any other failure makes the entry an error.
 
-The format already defines the field for alternate data streams (section 6.3).
+**Alternate data streams are content, not metadata**: they can hold programs. On Windows, FIM lists and hashes those of every regular file and directory that it can read, and a difference is `[MOD]`. `hash` and `verify` read only the main content. The scanned root has no entry, so its own streams are not recorded.
 
 Modification times are recorded but never used to skip hashing. They are trivial to forge.
 
@@ -469,9 +480,9 @@ Every entry has `path` (or `path_b64`), `type` and `status`. Other fields appear
   - `size`: its size in bytes.
   - `hash`: its digest, with the algorithm of the baseline.
 
-For both, an absent field means that FIM did not or could not look, and an empty `{}` or `[]` that it looked and found nothing. If only one side of a comparison has `xattr`, for example because the file is now on a filesystem without attributes, that is a difference, shown as `[META]`.
+For both, an absent field means that FIM did not or could not look, and an empty `{}` or `[]` that it looked and found nothing. If only one side of a comparison has `xattr`, for example because the file is now on a filesystem without attributes, that is a difference, shown as `[META]`. If only one side has `streams`, they are not compared (section 4.3).
 
-`streams` is written from Milestone 5. Until then FIM accepts and checks it, but does not write or compare it. A scan of a baseline that has it says for how many entries, and exits 3.
+`streams` is written from version 0.5 of FIM.
 
 ```json
 "xattr": { "security.capability": "AQAAAgAgAAAAAAAAAAAAAAAAAAA=" }
@@ -606,7 +617,7 @@ The digests are shortened. `libexec/capture` has the capability `cap_net_raw+ep`
 }
 ```
 
-The signature covers the exact bytes of the baseline file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
+All five fields are required and no other is allowed. `key_fingerprint` has 64 hexadecimal digits, and `signature` is the base64 of exactly 64 bytes. The signature covers the exact bytes of the baseline file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
 
 ### 6.6 JSON output and reports
 
@@ -619,19 +630,20 @@ The signature covers the exact bytes of the baseline file. A compact binary form
 | `started`, `finished`, `host` | When and where the command ran |
 | `platform` | Platform of the scanned system, or of the new baseline |
 | `target` | Scanned directory; only for `scan` |
-| `baseline`, `new_baseline` | `file`, `id`, `created`, `signature` (`not_checked` until Milestone 5), `platform`, `root`, `algorithm`, `options` as in the header, and `no_digest` with the numbers `error`, `cloud_placeholder` and `pseudo_filesystem`. `new_baseline` is only for `diff` |
+| `baseline`, `new_baseline` | `file`, `id`, `created`, `signature` (`valid`, `none` if there is no signature file, or `not_checked`), `key_fingerprint` only if it is valid, `platform`, `root`, `algorithm`, `options` as in the header, and `no_digest` with the numbers `error`, `cloud_placeholder` and `pseudo_filesystem`. `new_baseline` is only for `diff` |
 | `scan_exclude`, `scan_exclude_icase` | Patterns given only to this scan, each with `pattern` and `hits`; only for `scan` |
 | `scan_xattr_names` | Names of the extended attributes that this scan collected; only for `scan` |
 | `includes_unchanged` | `true` on standard output, `false` in a report, which lists only entries that are not OK |
 | `counts` | `unchanged`, `modified`, `metadata`, `renamed`, `created`, `deleted`, `errors`, `changing`, `skipped`, and `excluded` by the baseline |
-| `conditions` | `differences` and `incomplete`, both boolean; `options_differ`, the names of options (or `algorithm`) that differ; `entries_with_streams`, which were not compared |
+| `conditions` | `differences` and `incomplete`, both boolean; `options_differ`, the names of options (or `algorithm`) that differ; `entries_with_streams`, the number of entries whose streams were not compared, because only one side has them |
 | `warnings` | Objects with `kind`: `other_platform`, `other_target`, `different_algorithms`; or `similar_names` with `old_path`, `new_path` and `difference` (`case`, `normalization` or `both`) |
 | `exit_code` | The exit code of the command |
 | `entries` | One object per result, sorted by path |
 
 Each entry has `result` (`ok`, `modified`, `metadata`, `new`, `deleted`, `renamed`, `changing`, `error` or `skipped`) and `path`. A rename has `old_path`, `new_path` and `"inferred": true` instead of `path`, so that a script can treat it as a deletion and a creation. The others appear only where they apply:
 
-- `fields`: the names of the metadata that differs; `content` or `link_target` for a modified object.
+- `fields`: the names of the metadata that differs; `content`, `streams` or `link_target` for a modified object. `content` is only the main content, so `streams` without it means that only alternate data streams differ.
+- `streams`: if `fields` has `streams`, the streams that differ, in the order of their names. Each has `name` (or `name_b64` with `name_display`), `change` (`added`, `removed` or `changed`), `old_size` unless it was added, and `new_size` unless it was removed.
 - `old_type`, `new_type`: if the type differs.
 - `error`: why it cannot be read now; `baseline_error`: why it could not be read for the baseline. Both use the names of section 6.3.
 - `reason`: `cloud_placeholder`, `pseudo_filesystem`, `excluded_by_scan`, `excluded_by_baseline`, `directory_not_checked`, `not_covered` (by the options of one baseline, in `diff`), `no_baseline_digest` or `not_in_baseline`.
@@ -686,9 +698,13 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `--follow-symlinks` | Follow symbolic links |
 | `--cross-mounts` | Cross filesystem boundaries |
 | `--include-offline` | Read cloud placeholders, which downloads them (Windows) |
-| `--require-signature` | Treat an unsigned baseline as an error |
-| `--pubkey <file>` | Public key for signature checks |
-| `--expect-id <id>` | Accept only this baseline ID |
+| `--pubkey <file>` | Require a valid signature by this key, for `scan`, `diff`, `info` and `check-sig` |
+| `--expect-id <id>` | Accept only this baseline ID, for `scan` and `info` |
+| `--not-before <date>` | Accept no older baseline, for `scan` and `info` |
+| `--out <file>` | Where `keygen` writes the private key |
+| `--key <file>` | Private key, for `sign` |
+| `--passphrase-file <file>`, `--passphrase-env <name>` | Where to read the passphrase, for `keygen` and `sign` |
+| `--no-passphrase` | Do not encrypt the private key, for `keygen` |
 | `-q, --quiet` / `-v, --verbose` | Less or more output; see below |
 | `--no-color` | Disable colour; also off when output is not a terminal or `NO_COLOR` is set and not empty |
 
@@ -715,7 +731,7 @@ A scan exits 0 only if every path was compared successfully, apart from those th
 | --- | --- | --- |
 | Has a baseline digest, but is an error, a placeholder, on a pseudo-filesystem or changing now | `[ERR]`, `[SKIP]` or `[CHG]` | 3 |
 | Was an error in the baseline and still cannot be read | `[SKIP]`, or `[META]` if its metadata differs | 3 |
-| Has `streams`, which this version cannot compare | As above, and a line in the summary | 3 |
+| Only the baseline or only the scan has its `streams` | As above, and a line in the summary | 3 |
 | Any, if `xattr_names` of the baseline and the scan differ | As above, and a line in the summary | 3 |
 | Was an error in the baseline and is confirmed absent | `[DEL]` | 3 |
 | In the baseline, absent, but its absence cannot be confirmed | `[ERR]` | 3 |
@@ -817,7 +833,7 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a working integrity checker.
 4. **Milestone 4 — Verification and reporting.** `verify` with `--hash` and `--checksum-file`; `diff`; `export`; JSON output; reports; exit-code precedence; rename inference; SHA3-256; warnings about paths that differ only in Unicode normalisation or letter case (section 6.1), using a small vendored library such as utf8proc (MIT) instead of hand-generated tables; progress display, `--quiet`, `--verbose` and `--no-color` (section 7.2).
    - Deliverable: a complete command-line utility.
-5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--require-signature`, `--expect-id`; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
+5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--pubkey`, `--expect-id`, `--not-before`; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
    - Deliverable: a security-hardened application.
 6. **Milestone 6 — Release.** Static release builds; code signing for Windows and macOS; packaging; benchmarks on large trees and optional multithreaded hashing; full documentation.
    - Deliverable: FIM v1.0.
@@ -860,8 +876,13 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Path matches a scan-time `--exclude` | `[SKIP]`, exit 3 |
 | File unreadable at scan time | `[ERR]`, exit 3 |
 | File written to during hashing | `[CHG]`, exit 3 |
-| Baseline edited after signing | Signature failure, exit 5 |
-| Older signed baseline with `--expect-id` | Rejected, exit 4 |
+| Baseline edited after signing, with `--pubkey` | Signature failure, exit 5, no results |
+| Signature file edited, or made with another key, with `--pubkey` | Signature failure, exit 5 |
+| No signature file, with `--pubkey` | Signature failure, exit 5 |
+| Signature file present, without `--pubkey` | Warning; the exit code does not change |
+| Older signed baseline with `--expect-id` or `--not-before` | Rejected, exit 4 |
+| Private key that other users can read | Refused, exit 3 |
+| Alternate data stream added, removed or changed (Windows) | `[MOD]` with its name and size, exit 1 |
 | Malformed or truncated baseline | Baseline error, exit 4 |
 | Baseline containing `../` or absolute paths | Rejected, exit 4 |
 | Scan with `-a` different from the baseline's | Usage error, exit 2 |
@@ -987,7 +1008,7 @@ All four open decisions from v0.1 are now resolved.
 | Default hash | SHA-256 |
 | Execution model | On demand, no background services |
 | Platforms | Linux, Windows, macOS from Milestone 1 |
-| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3, v0.4.0 at Milestone 4; v1.0 at Milestone 6 |
+| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3, v0.4.0 at Milestone 4, v0.5.0 at Milestone 5; v1.0 at Milestone 6 |
 
 ## Conclusion
 
