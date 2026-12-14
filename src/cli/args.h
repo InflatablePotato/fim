@@ -15,7 +15,8 @@ typedef enum {
     FIM_COMMAND_HASH,
     FIM_COMMAND_INIT,
     FIM_COMMAND_SCAN,
-    FIM_COMMAND_INFO
+    FIM_COMMAND_INFO,
+    FIM_COMMAND_VERIFY
 } fim_command;
 
 typedef enum { FIM_FORMAT_TEXT, FIM_FORMAT_JSON, FIM_FORMAT_CSV } fim_format;
@@ -25,10 +26,13 @@ typedef struct {
     fim_algorithm algorithm;
     bool algorithm_given;
     bool force;
-    const char *output;   /* NULL if not given, like the next three; these point into argv */
+    const char *output;   /* NULL if not given, like the next five; these point into argv */
     const char *baseline; /* also set for info, whose only argument it is */
     const char *target;
     const char *report;
+    const char *hash; /* valid for fim_checksum_from_text */
+    const char *checksum_file;
+    bool ignore_missing;
     fim_format format; /* of standard output */
     bool follow_symlinks;
     bool cross_mounts;

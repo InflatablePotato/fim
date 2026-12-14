@@ -36,7 +36,7 @@ static fim_status read_all(fim_node *node, char **data, size_t *size) {
     return FIM_ERR_NO_MEMORY;
 }
 
-static fim_status read_file(const char *path, char **data, size_t *size) {
+fim_status fim_read_file(const char *path, char **data, size_t *size) {
     fim_node node;
     fim_status status =
         fim_fs_open_at(NULL, path, &(fim_open_options){.include_offline = true}, &node);
@@ -61,7 +61,7 @@ static fim_status read_file(const char *path, char **data, size_t *size) {
 int fim_load_baseline(const char *path, fim_baseline *baseline) {
     char *data;
     size_t size;
-    fim_status status = read_file(path, &data, &size);
+    fim_status status = fim_read_file(path, &data, &size);
     if (status != FIM_OK) {
         fim_print_message(path, fim_status_message(status));
         return status == FIM_ERR_NO_MEMORY ? FIM_EXIT_IO : FIM_EXIT_BASELINE;

@@ -1,0 +1,4 @@
+SHA256 (a (b) = c) = abababababababababababababababababababababababababababababababab
+SHA512 (x) = cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+SHA3-256 (y) = abababababababababababababababababababababababababababababababab
+MD5 (z) = efefefefefefefefefefefefefefefef

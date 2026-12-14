@@ -106,6 +106,9 @@ int fim_run(int argc, char **argv) {
     case FIM_COMMAND_INFO:
         exit_code = fim_run_info(&args);
         break;
+    case FIM_COMMAND_VERIFY:
+        exit_code = fim_run_verify(&args);
+        break;
     }
     if (status != FIM_OK) {
         fim_print_error("standard output", status);

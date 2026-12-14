@@ -1,0 +1,301 @@
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "baseline/json.h"
+#include "cli/baseline_file.h"
+#include "cli/commands.h"
+#include "cli/output.h"
+#include "core/hash_file.h"
+#include "reporting/buffer.h"
+#include "verification/checksum_file.h"
+#include "version.h"
+
+typedef enum { VERIFIED, MISMATCH, MISSING, INACCESSIBLE, INVALID, RESULT_COUNT } verify_result;
+
+static const struct {
+    const char *name; /* in JSON */
+    const char *text;
+    const char *column; /* in the summary */
+    int exit_code;
+} results[RESULT_COUNT] = {
+    [VERIFIED] = {"verified", "Verified", "Verified", FIM_EXIT_OK},
+    [MISMATCH] = {"mismatch", "Hash mismatch", "Mismatch", FIM_EXIT_DIFFERENCES},
+    [MISSING] = {"missing", "File missing", "Missing", FIM_EXIT_IO},
+    [INACCESSIBLE] = {"inaccessible", "File inaccessible", "Inaccessible", FIM_EXIT_IO},
+    [INVALID] = {"invalid", "Invalid expected checksum", "Invalid", FIM_EXIT_BASELINE},
+};
+
+typedef struct {
+    const fim_args *args;
+    fim_open_options open;
+    uint64_t counts[RESULT_COUNT];
+    uint64_t ignored;
+    int exit_code;
+    fim_json_writer json; /* used only for FIM_FORMAT_JSON */
+    yyjson_mut_val *entries;
+} verify_run;
+
+/* What was found out about one file. */
+typedef struct {
+    const fim_checksum *expected;
+    verify_result result;
+    fim_status error; /* for MISSING and INACCESSIBLE */
+    char actual[FIM_DIGEST_TEXT_SIZE];
+} outcome;
+
+static fim_status check_type(const fim_node *node) {
+    switch (node->metadata.type) {
+    case FIM_TYPE_REGULAR:
+        return FIM_OK;
+    case FIM_TYPE_DIRECTORY:
+        return FIM_ERR_IS_DIRECTORY;
+    case FIM_TYPE_SYMLINK:
+        return FIM_ERR_IS_SYMLINK;
+    default:
+        return FIM_ERR_SPECIAL_FILE;
+    }
+}
+
+static fim_status hash_path(const char *path, const fim_open_options *options,
+                            fim_algorithm algorithm, char digest[FIM_DIGEST_TEXT_SIZE]) {
+    fim_node node;
+    fim_status status = fim_fs_open_at(NULL, path, options, &node);
+    bool retried = status == FIM_ERR_CHANGED;
+    if (retried) {
+        status = fim_fs_open_at(NULL, path, options, &node);
+    }
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = check_type(&node);
+    if (status == FIM_OK) {
+        status = fim_hash_with_retry(NULL, path, options, retried, &node, algorithm, digest);
+    }
+    (void)fim_fs_close(&node); /* only read from, so nothing can be lost */
+    return status;
+}
+
+/*
+ * A checksum file is untrusted. On Windows, opening a path on a server sends it the user's
+ * credentials, and the same form of path names devices.
+ */
+static bool is_refused_path(const char *path) {
+    return fim_fs_platform() == FIM_PLATFORM_WINDOWS && (path[0] == '\\' || path[0] == '/') &&
+           (path[1] == '\\' || path[1] == '/');
+}
+
+/* Fails only if the command cannot continue. */
+static fim_status check_file(const verify_run *run, outcome *o) {
+    const fim_checksum *expected = o->expected;
+    bool from_file = run->args->checksum_file != NULL;
+    if (!expected->is_valid || (from_file && is_refused_path(expected->name))) {
+        o->result = INVALID;
+        return FIM_OK;
+    }
+    fim_status status = hash_path(expected->name, &run->open, expected->algorithm, o->actual);
+    switch (status) {
+    case FIM_OK:
+        o->result = strcmp(o->actual, expected->digest) == 0 ? VERIFIED : MISMATCH;
+        return FIM_OK;
+    case FIM_ERR_NO_MEMORY:
+    case FIM_ERR_CRYPTO:
+    case FIM_ERR_INTERRUPTED:
+        return status;
+    default:
+        o->result = status == FIM_ERR_NOT_FOUND ? MISSING : INACCESSIBLE;
+        o->error = status;
+        return FIM_OK;
+    }
+}
+
+static fim_status print_outcome(const verify_run *run, const outcome *o) {
+    const fim_checksum *expected = o->expected;
+    fim_buffer text = {0};
+    if (expected->name != NULL) {
+        fim_buffer_add_name(&text, expected->name);
+    } else {
+        fim_buffer_add_name(&text, run->args->checksum_file);
+    }
+    fim_buffer_format(&text, ": %s", results[o->result].text);
+    if (o->result == INVALID) {
+        fim_buffer_format(&text, " (line %" PRIu64 "%s)", expected->line,
+                          expected->name == NULL ? ", malformed"
+                          : expected->is_valid   ? ", network or device path"
+                                                 : "");
+    } else if (o->result == INACCESSIBLE) {
+        fim_buffer_format(&text, " (%s)", fim_status_message(o->error));
+    } else if (o->result == MISMATCH) {
+        fim_buffer_format(&text, "\n  Expected: %s\n  Actual:   %s", expected->digest, o->actual);
+    }
+    fim_buffer_add(&text, "\n");
+    return fim_buffer_print(&text);
+}
+
+static fim_status add_outcome(verify_run *run, const outcome *o) {
+    fim_json_writer *w = &run->json;
+    const fim_checksum *expected = o->expected;
+    yyjson_mut_val *object = yyjson_mut_arr_add_obj(w->doc, run->entries);
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, object, "result", results[o->result].name));
+    fim_status status = FIM_OK;
+    if (expected->name != NULL) {
+        status =
+            fim_json_add_path(w, object, expected->name, false, "path", "path_b64", "path_display");
+    }
+    if (run->args->checksum_file != NULL) {
+        fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, object, "line", expected->line));
+    }
+    if (expected->is_valid) {
+        fim_json_add_copy(w, object, "expected", expected->digest);
+    }
+    if (o->result == VERIFIED || o->result == MISMATCH) {
+        fim_json_add_copy(w, object, "actual", o->actual);
+    }
+    if (o->error != FIM_OK) {
+        fim_json_check(w,
+                       yyjson_mut_obj_add_str(w->doc, object, "error", fim_error_name(o->error)));
+    }
+    return status;
+}
+
+static fim_status verify_one(verify_run *run, const fim_checksum *expected) {
+    outcome o = {.expected = expected, .result = INVALID};
+    fim_status status = check_file(run, &o);
+    if (status != FIM_OK) {
+        return status;
+    }
+    if (o.result == MISSING && run->args->ignore_missing) {
+        run->ignored++;
+        return FIM_OK;
+    }
+    run->counts[o.result]++;
+    run->exit_code = fim_exit_code_worst(run->exit_code, results[o.result].exit_code);
+    return run->args->format == FIM_FORMAT_JSON ? add_outcome(run, &o) : print_outcome(run, &o);
+}
+
+static fim_status print_summary(const verify_run *run) {
+    fim_buffer text = {0};
+    if (run->args->checksum_file != NULL) {
+        fim_buffer_add(&text, "\n");
+        for (int i = 0; i < RESULT_COUNT; i++) {
+            fim_buffer_format(&text, "%s%s %" PRIu64, i == 0 ? "" : " \xC2\xB7 ", results[i].column,
+                              run->counts[i]);
+        }
+        fim_buffer_add(&text, "\n");
+        if (run->args->ignore_missing) {
+            fim_buffer_format(&text, "Ignored, because they are missing: %" PRIu64 "\n",
+                              run->ignored);
+        }
+    }
+    const char *found = run->counts[MISMATCH] > 0 ? "MISMATCH FOUND" : "NO MISMATCH";
+    if (run->exit_code == FIM_EXIT_OK) {
+        found = "ALL VERIFIED";
+    }
+    fim_buffer_format(&text, "Result: %s%s (exit %d)\n",
+                      run->exit_code > FIM_EXIT_DIFFERENCES ? "INCOMPLETE, " : "", found,
+                      run->exit_code);
+    return fim_buffer_print(&text);
+}
+
+static fim_status start_json(verify_run *run) {
+    fim_json_writer *w = &run->json;
+    w->doc = yyjson_mut_doc_new(NULL);
+    if (w->doc == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    yyjson_mut_val *root = yyjson_mut_obj(w->doc);
+    yyjson_mut_doc_set_root(w->doc, root);
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, root, "format", "fim-verify"));
+    fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, root, "version", 1));
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, root, "fim_version", FIM_VERSION));
+    run->entries = yyjson_mut_arr(w->doc); /* added at the end */
+    fim_json_check(w, run->entries != NULL);
+    if (run->args->checksum_file == NULL) {
+        fim_json_check(w, yyjson_mut_obj_add_null(w->doc, root, "checksum_file"));
+        return FIM_OK;
+    }
+    return fim_json_add_path(w, root, run->args->checksum_file, false, "checksum_file",
+                             "checksum_file_b64", "checksum_file_display");
+}
+
+static fim_status print_json(verify_run *run) {
+    fim_json_writer *w = &run->json;
+    yyjson_mut_val *root = yyjson_mut_doc_get_root(w->doc);
+    yyjson_mut_val *counts = yyjson_mut_obj_add_obj(w->doc, root, "counts");
+    for (int i = 0; i < RESULT_COUNT; i++) {
+        fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, counts, results[i].name, run->counts[i]));
+    }
+    fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, counts, "ignored", run->ignored));
+    fim_json_check(w, yyjson_mut_obj_add_int(w->doc, root, "exit_code", run->exit_code));
+    fim_json_check(w, yyjson_mut_obj_add_val(w->doc, root, "entries", run->entries));
+    char *text;
+    size_t size;
+    fim_status status = fim_json_finish(w, FIM_OK, &text, &size);
+    return fim_print_bytes(status, text, size);
+}
+
+static int verify_all(const fim_args *args, const fim_checksums *checksums) {
+    verify_run run = {.args = args,
+                      .open = {.follow_symlinks = args->follow_symlinks,
+                               .include_offline = args->include_offline}};
+    bool json = args->format == FIM_FORMAT_JSON;
+    fim_status status = json ? start_json(&run) : FIM_OK;
+    for (size_t i = 0; status == FIM_OK && i < checksums->count; i++) {
+        status = verify_one(&run, &checksums->items[i]);
+    }
+    if (status == FIM_OK && run.ignored == checksums->count) {
+        fim_print_message(args->checksum_file, "no file was verified");
+        run.exit_code = FIM_EXIT_IO; /* a success must mean that something was checked */
+    }
+    if (status == FIM_OK) {
+        status = json ? print_json(&run) : print_summary(&run);
+    } else if (json) {
+        yyjson_mut_doc_free(run.json.doc);
+    }
+    if (status != FIM_OK) {
+        fim_print_message(status == FIM_ERR_IO ? "standard output" : NULL,
+                          fim_status_message(status));
+        return fim_exit_code_worst(run.exit_code, fim_status_exit_code(status));
+    }
+    return run.exit_code;
+}
+
+int fim_run_verify(const fim_args *args) {
+    if (args->checksum_file == NULL) {
+        fim_checksum item = {.line = 1, .is_valid = true};
+        (void)fim_checksum_from_text(args->hash, &item.algorithm,
+                                     item.digest); /* already checked */
+        fim_status status = fim_copy_text(args->files[0], &item.name);
+        if (status != FIM_OK) {
+            fim_print_message(NULL, fim_status_message(status));
+            return fim_status_exit_code(status);
+        }
+        int exit_code = verify_all(args, &(fim_checksums){.items = &item, .count = 1});
+        free(item.name);
+        return exit_code;
+    }
+
+    char *data;
+    size_t size;
+    fim_status status = fim_read_file(args->checksum_file, &data, &size);
+    if (status != FIM_OK) {
+        fim_print_message(args->checksum_file, fim_status_message(status));
+        return status == FIM_ERR_NO_MEMORY ? FIM_EXIT_IO : FIM_EXIT_BASELINE;
+    }
+    fim_checksums checksums;
+    status = fim_checksums_parse(data, size, args->algorithm_given ? &args->algorithm : NULL,
+                                 &checksums);
+    free(data);
+    if (status != FIM_OK) {
+        fim_print_message(args->checksum_file, fim_status_message(status));
+        return fim_status_exit_code(status);
+    }
+    int exit_code = FIM_EXIT_BASELINE;
+    if (checksums.count == 0) {
+        fim_print_message(args->checksum_file, "contains no checksums");
+    } else {
+        exit_code = verify_all(args, &checksums);
+    }
+    fim_checksums_free(&checksums);
+    return exit_code;
+}

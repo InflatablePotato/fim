@@ -636,7 +636,7 @@ A reader rejects unknown fields and values, as for baselines.
 `hash`, `verify` and `info` write smaller objects with `format` `fim-hash`, `fim-verify` and `fim-info`, also with `version` `1` and `fim_version`:
 
 - `fim-hash`: `algorithm`, `exit_code`, and `entries` with `path`, `type`, `status` as in section 6.3, and `hash`, `link_target`, `error` or `reason`.
-- `fim-verify`: `checksum_file` or `null`, `counts`, `exit_code`, and `entries` with `path`, `result` (`verified`, `mismatch`, `missing`, `inaccessible` or `invalid`), `line` in the checksum file, `expected`, `actual` and `error`.
+- `fim-verify`: `checksum_file` or `null`, `counts`, `exit_code`, and `entries` with `path` (missing if the line is malformed), `result` (`verified`, `mismatch`, `missing`, `inaccessible` or `invalid`), `line` in the checksum file, `expected`, `actual` and `error`.
 - `fim-info`: `baseline` as above, with `fim_version`, `host`, `scan_complete` and `counts` from its header.
 
 If a command cannot do its work, for example because the baseline is invalid or it was interrupted, it writes no JSON.

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/exclude.h"
+#include "verification/checksum_file.h"
 
 typedef enum {
     OPTION_ALGORITHM,
@@ -18,11 +19,14 @@ typedef enum {
     OPTION_BASELINE,
     OPTION_TARGET,
     OPTION_FORMAT,
-    OPTION_REPORT
+    OPTION_REPORT,
+    OPTION_HASH,
+    OPTION_CHECKSUM_FILE,
+    OPTION_IGNORE_MISSING
 } option_id;
 
 /* The commands that accept an option. */
-enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8 };
+enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8, FOR_VERIFY = 16 };
 
 typedef struct {
     option_id id;
@@ -33,19 +37,22 @@ typedef struct {
 } option;
 
 static const option options[] = {
-    {OPTION_ALGORITHM, "-a", "--algorithm", true, FOR_HASH | FOR_INIT | FOR_SCAN},
+    {OPTION_ALGORITHM, "-a", "--algorithm", true, FOR_HASH | FOR_INIT | FOR_SCAN | FOR_VERIFY},
     {OPTION_EXCLUDE, "-e", "--exclude", true, FOR_HASH | FOR_INIT | FOR_SCAN},
     {OPTION_EXCLUDE_ICASE, NULL, "--exclude-icase", false, FOR_HASH | FOR_INIT | FOR_SCAN},
-    {OPTION_FOLLOW_SYMLINKS, NULL, "--follow-symlinks", false, FOR_HASH | FOR_INIT},
+    {OPTION_FOLLOW_SYMLINKS, NULL, "--follow-symlinks", false, FOR_HASH | FOR_INIT | FOR_VERIFY},
     {OPTION_CROSS_MOUNTS, NULL, "--cross-mounts", false, FOR_HASH | FOR_INIT},
-    {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT},
+    {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT | FOR_VERIFY},
     {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH | FOR_INIT},
     {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT},
     {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN},
     {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
     {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
-    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN},
+    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY},
     {OPTION_REPORT, NULL, "--report", true, FOR_SCAN},
+    {OPTION_HASH, NULL, "--hash", true, FOR_VERIFY},
+    {OPTION_CHECKSUM_FILE, NULL, "--checksum-file", true, FOR_VERIFY},
+    {OPTION_IGNORE_MISSING, NULL, "--ignore-missing", false, FOR_VERIFY},
 };
 
 static const struct {
@@ -56,7 +63,7 @@ static const struct {
     {"--help", FIM_COMMAND_HELP, 0},           {"--version", FIM_COMMAND_VERSION, 0},
     {"algorithms", FIM_COMMAND_ALGORITHMS, 0}, {"hash", FIM_COMMAND_HASH, FOR_HASH},
     {"init", FIM_COMMAND_INIT, FOR_INIT},      {"scan", FIM_COMMAND_SCAN, FOR_SCAN},
-    {"info", FIM_COMMAND_INFO, FOR_INFO},
+    {"info", FIM_COMMAND_INFO, FOR_INFO},      {"verify", FIM_COMMAND_VERIFY, FOR_VERIFY},
 };
 
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
@@ -192,6 +199,15 @@ static fim_status apply_option(option_id id, const char *value, fim_args *args,
     case OPTION_REPORT:
         args->report = value;
         break;
+    case OPTION_HASH:
+        args->hash = value;
+        break;
+    case OPTION_CHECKSUM_FILE:
+        args->checksum_file = value;
+        break;
+    case OPTION_IGNORE_MISSING:
+        args->ignore_missing = true;
+        break;
     }
     return FIM_OK;
 }
@@ -233,6 +249,27 @@ static fim_status parse_arguments(int argc, char **argv, unsigned command, fim_a
     return FIM_OK;
 }
 
+static fim_status check_verify(const fim_args *args, fim_args_error *error) {
+    if ((args->hash == NULL) == (args->checksum_file == NULL)) {
+        return usage_error(error, "give either --hash or --checksum-file", NULL);
+    }
+    if (args->hash == NULL) {
+        return FIM_OK;
+    }
+    fim_algorithm algorithm;
+    char digest[FIM_DIGEST_TEXT_SIZE];
+    if (!fim_checksum_from_text(args->hash, &algorithm, digest)) {
+        return usage_error(error, "invalid digest (must be like sha256:<hex>)", args->hash);
+    }
+    if (args->algorithm_given && args->algorithm != algorithm) {
+        return usage_error(error, "the digest is for another algorithm", args->hash);
+    }
+    if (args->ignore_missing) {
+        return usage_error(error, "--ignore-missing needs --checksum-file", NULL);
+    }
+    return FIM_OK;
+}
+
 /* Checks what a command needs, once everything has been parsed. */
 static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     size_t limit = 1;
@@ -247,6 +284,10 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     case FIM_COMMAND_SCAN:
         limit = 0;
         break;
+    case FIM_COMMAND_VERIFY:
+        missing = args->checksum_file == NULL ? "no file given" : NULL;
+        limit = args->checksum_file == NULL ? 1 : 0;
+        break;
     default:
         missing = "no files given";
         limit = SIZE_MAX;
@@ -260,6 +301,12 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     }
     if (args->command == FIM_COMMAND_INIT && args->output == NULL) {
         return usage_error(error, "no output file given (use --output)", NULL);
+    }
+    if (args->command == FIM_COMMAND_VERIFY) {
+        fim_status status = check_verify(args, error);
+        if (status != FIM_OK) {
+            return status;
+        }
     }
     if (args->command == FIM_COMMAND_SCAN && args->baseline == NULL) {
         return usage_error(error, "no baseline given (use --baseline)", NULL);

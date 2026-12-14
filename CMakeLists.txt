@@ -76,6 +76,7 @@ add_library(fim_core STATIC
   src/cli/cmd_info.c
   src/cli/cmd_init.c
   src/cli/cmd_scan.c
+  src/cli/cmd_verify.c
   src/cli/commands.c
   src/cli/output.c
   src/cli/report_file.c
@@ -93,6 +94,7 @@ add_library(fim_core STATIC
   src/reporting/buffer.c
   src/reporting/report.c
   src/reporting/text.c
+  src/verification/checksum_file.c
 )
 if(WIN32)
   target_sources(fim_core PRIVATE src/fs/fs_win32.c)

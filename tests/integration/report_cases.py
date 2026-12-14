@@ -363,3 +363,230 @@ class ReportCases:
     @unittest.skipUnless(WINDOWS, "unpaired surrogates exist only in Windows names")
     def test_json_name_with_unpaired_surrogate(self):
         self.check_name_in_json("a\ud800", b"a\xed\xa0\x80", "a\ufffd")
+
+    # verify
+
+    def verify(self, results, code, *args, checksums=None, errors=""):
+        """Runs "fim verify"; results has the lines before the summary."""
+        if checksums is not None:
+            self.rewrite_file("SUMS", checksums.encode("utf-8", "surrogateescape"))
+            args = ("--checksum-file", "SUMS", *args)
+        actual, stdout, stderr = self.run_fim("verify", *args)
+        self.assertEqual(stderr, errors)
+        lines = stdout.splitlines()
+        self.assertEqual(lines[: len(results)], list(results), stdout)
+        self.assertEqual(actual, code)
+        self.assertRegex(lines[-1], rf"\AResult: .* \(exit {code}\)\Z")
+        self.assertLessEqual(len(lines) - len(results), 4)
+        return stdout
+
+    def test_verify_hash(self):
+        self.write("file", b"content")
+        digest = sha256(b"content")
+        stdout = self.verify(["file: Verified"], 0, "file", "--hash", digest)
+        self.assertEqual(stdout, "file: Verified\nResult: ALL VERIFIED (exit 0)\n")
+        self.verify(["file: Verified"], 0, "file", "--hash", "sha256:" + digest[7:].upper())
+        self.write("other", b"CONTENT")
+        self.verify(
+            [
+                "other: Hash mismatch",
+                f"  Expected: {digest}",
+                f"  Actual:   {sha256(b'CONTENT')}",
+            ],
+            1,
+            "other",
+            "--hash",
+            digest,
+        )
+        self.verify(["missing: File missing"], 3, "missing", "--hash", digest)
+        self.mkdir("dir")
+        self.verify(["dir: File inaccessible (is a directory)"], 3, "dir", "--hash", digest)
+        self.write("denied", b"content")
+        self.deny_reading("denied")
+        line = "denied: File inaccessible (permission denied)"
+        self.verify([line], 3, "denied", "--hash", digest)
+
+    def test_verify_usage(self):
+        self.write("file", b"content")
+        digest = sha256(b"content")
+        cases = {
+            "give either --hash or --checksum-file": ["file"],
+            "invalid digest (must be like sha256:<hex>): " + digest[7:]: [
+                "file", "--hash", digest[7:],
+            ],
+            "the digest is for another algorithm: " + digest: [
+                "file", "--hash", digest, "-a", "sha512",
+            ],
+            "no file given": ["--hash", digest],
+            "unexpected argument: file": ["--checksum-file", "SUMS", "file"],
+            "--ignore-missing needs --checksum-file": ["file", "--hash", digest, "--ignore-missing"],
+        }
+        for message, args in cases.items():
+            with self.subTest(args=args):
+                code, stdout, stderr = self.run_fim("verify", *args)
+                self.assertEqual(stderr, f"fim: {message}\nRun 'fim --help' for usage.\n")
+                self.assertEqual((code, stdout), (2, ""))
+
+    def test_verify_checksum_file(self):
+        self.mkdir("dir")
+        self.write("dir/one file", b"one")
+        self.write("two", b"two")
+        self.write("three", b"three")
+        one, two, three = (sha256(name)[7:] for name in (b"one", b"two", b"three"))
+        stdout = self.verify(
+            ["dir/one file: Verified", "two: Verified", "three: Verified"],
+            0,
+            checksums=f"# comment\r\n\r\n{one}  dir/one file\r\n{two.upper()} *two\r\n"
+            f"SHA256 (three) = {three}\r\n",
+        )
+        dot = " \N{MIDDLE DOT} "
+        counts = ["Verified 3", "Mismatch 0", "Missing 0", "Inaccessible 0", "Invalid 0"]
+        self.assertTrue(
+            stdout.endswith(f"\n\n{dot.join(counts)}\nResult: ALL VERIFIED (exit 0)\n"), stdout
+        )
+
+    def test_verify_precedence(self):
+        """Every line is checked, and the most serious result decides."""
+        self.write("good", b"good")
+        self.write("bad", b"bad")
+        good = f"{sha256(b'good')[7:]}  good\n"
+        bad = f"{sha256(b'good')[7:]}  bad\n"
+        missing = f"{sha256(b'good')[7:]}  missing\n"
+        mismatch = [
+            "bad: Hash mismatch",
+            f"  Expected: {sha256(b'good')}",
+            f"  Actual:   {sha256(b'bad')}",
+        ]
+        self.verify([*mismatch, "good: Verified"], 1, checksums=bad + good)
+        lines = ["missing: File missing", *mismatch]
+        stdout = self.verify(lines, 3, checksums=missing + bad)
+        self.assertIn("Result: INCOMPLETE, MISMATCH FOUND (exit 3)", stdout)
+        self.verify(
+            ["SUMS: Invalid expected checksum (line 1, malformed)", *lines, "good: Verified"],
+            4,
+            checksums="junk\n" + missing + bad + good,
+        )
+        self.verify(
+            ["good: Invalid expected checksum (line 1)"], 4, checksums="SHA256 (good) = abcd\n"
+        )
+
+    def test_verify_ignore_missing(self):
+        self.write("good", b"good")
+        digest = sha256(b"good")[7:]
+        both = f"{digest}  missing\n{digest}  good\n"
+        stdout = self.verify(["good: Verified"], 0, "--ignore-missing", checksums=both)
+        self.assertIn("\nIgnored, because they are missing: 1\n", stdout)
+        self.verify(
+            [],
+            3,
+            "--ignore-missing",
+            checksums=f"{digest}  missing\n",
+            errors="fim: SUMS: no file was verified\n",
+        )
+
+    def test_verify_algorithms(self):
+        self.write("file", b"content")
+        for algorithm in ("sha256", "sha512", "sha3-256"):
+            _, stdout, _ = self.run_fim("hash", "-a", algorithm, "file")
+            digest = stdout.rstrip("\n").rpartition(":")[2]
+            with self.subTest(algorithm=algorithm):
+                line = f"{digest}  file\n"
+                self.verify(["file: Verified"], 0, "-a", algorithm, checksums=line)
+                tagged = f"{algorithm.upper()} (file) = {digest}\n"
+                self.verify(["file: Verified"], 0, checksums=tagged)
+                if algorithm == "sha512":
+                    self.verify(["file: Verified"], 0, checksums=line)
+        self.verify(
+            ["file: Invalid expected checksum (line 1)"], 4, "-a", "sha256", checksums=tagged
+        )
+
+    def test_verify_bad_checksum_files(self):
+        self.write("empty", b"# only a comment\n")
+        self.mkdir("dir")
+        cases = {
+            "missing": "not found",
+            "empty": "contains no checksums",
+            "dir": "is a directory",
+        }
+        for name, message in cases.items():
+            with self.subTest(name=name):
+                code, stdout, stderr = self.run_fim("verify", "--checksum-file", name)
+                self.assertEqual((code, stdout, stderr), (4, "", f"fim: {name}: {message}\n"))
+
+    def test_verify_paths(self):
+        """Names are relative to the current directory, and can lead anywhere on this computer."""
+        self.mkdir("sub")
+        self.write("file", b"content")
+        digest = sha256(b"content")[7:]
+        absolute = self.path("file")
+        names = ["file", "sub/../file", absolute]
+        text = "".join(f"{digest}  {name}\n" for name in names)
+        self.write("sub/SUMS", text.encode())
+        shown = [f"{name}: Verified".replace("\\", "\\\\") for name in names]
+        self.verify(shown, 0, "--checksum-file", "sub/SUMS")
+
+    @unittest.skipUnless(WINDOWS, "only Windows opens network paths like files")
+    def test_verify_network_path(self):
+        digest = sha256(b"content")[7:]
+        for name in ("\\\\server.invalid\\share\\x", "//server.invalid/share/x", "\\\\.\\NUL"):
+            with self.subTest(name=name):
+                shown = name.replace("\\", "\\\\")
+                line = f"{shown}: Invalid expected checksum (line 1, network or device path)"
+                self.verify([line], 4, checksums=f"{digest}  {name}\n")
+
+    def test_verify_link(self):
+        self.write("file", b"content")
+        self.symlink("file", "link")
+        line = f"{sha256(b'content')[7:]}  link\n"
+        reason = "is a symbolic link (use --follow-symlinks to follow it)"
+        self.verify([f"link: File inaccessible ({reason})"], 3, checksums=line)
+        self.verify(["link: Verified"], 0, "--follow-symlinks", checksums=line)
+
+    @unittest.skipUnless(LINUX, "needs sha256sum")
+    def test_verify_output_of_sha256sum(self):
+        names = ["plain", "two words", "new\nline", "back\\slash", "b) = (c", "report\udcff"]
+        for name in names:
+            self.write(name, name.encode("utf-8", "surrogateescape"))
+        shown = ["plain", "two words", "new\\x0Aline", "back\\\\slash", "b) = (c", "report\\xFF"]
+        for options in ([], ["--binary"], ["--tag"]):
+            with self.subTest(options=options):
+                output = subprocess.check_output(
+                    ["sha256sum", *options, "--", *names], cwd=self.dir, timeout=60
+                )
+                self.verify(
+                    [f"{name}: Verified" for name in shown],
+                    0,
+                    checksums=output.decode("utf-8", "surrogateescape"),
+                )
+
+    def test_verify_json(self):
+        self.write("good", b"good")
+        self.write("bad", b"bad")
+        good, bad = sha256(b"good"), sha256(b"bad")
+        self.write("SUMS", f"{good[7:]}  good\n{good[7:]}  bad\n{bad[7:]}  gone\njunk\n".encode())
+        document = self.run_json("verify", "--checksum-file", "SUMS", code=4)
+        self.assertEqual(document["format"], "fim-verify")
+        self.assertEqual(document["checksum_file"], "SUMS")
+        counts = {"verified": 1, "mismatch": 1, "missing": 1, "inaccessible": 0, "invalid": 1}
+        self.assertEqual(document["counts"], {**counts, "ignored": 0})
+        self.assertEqual(
+            document["entries"],
+            [
+                {"result": "verified", "path": "good", "line": 1, "expected": good, "actual": good},
+                {"result": "mismatch", "path": "bad", "line": 2, "expected": good, "actual": bad},
+                {
+                    "result": "missing",
+                    "path": "gone",
+                    "line": 3,
+                    "expected": bad,
+                    "error": "ENOENT",
+                },
+                {"result": "invalid", "line": 4},
+            ],
+        )
+        document = self.run_json("verify", "good", "--hash", good)
+        self.assertIsNone(document["checksum_file"])
+        self.assertEqual(
+            document["entries"],
+            [{"result": "verified", "path": "good", "expected": good, "actual": good}],
+        )

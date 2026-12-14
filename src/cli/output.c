@@ -80,6 +80,15 @@ fim_status fim_flush_stdout(void) {
     return fflush(stdout) == 0 && !ferror(stdout) ? FIM_OK : FIM_ERR_IO;
 }
 
+fim_status fim_print_bytes(fim_status status, char *text, size_t size) {
+    if (status == FIM_OK) {
+        (void)fwrite(text, 1, size, stdout); /* the flush finds errors */
+        status = fim_flush_stdout();
+    }
+    free(text);
+    return status;
+}
+
 void fim_print_message(const char *name, const char *message) {
     char *escaped = NULL;
     if (name != NULL && fim_escape_name(name, &escaped) == FIM_OK) {

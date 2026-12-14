@@ -81,12 +81,7 @@ static fim_status print_json(const fim_report *report) {
     char *text;
     size_t size;
     fim_status status = fim_report_write(report, true, &text, &size);
-    if (status == FIM_OK) {
-        (void)fwrite(text, 1, size, stdout); /* the flush finds errors */
-        status = fim_flush_stdout();
-    }
-    free(text);
-    return status;
+    return fim_print_bytes(status, text, size);
 }
 
 int fim_complete_report(const fim_args *args, const fim_report *report, fim_output *file) {
