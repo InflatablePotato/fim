@@ -370,6 +370,74 @@ class ReportCases:
     def test_json_name_with_unpaired_surrogate(self):
         self.check_name_in_json("a\ud800", b"a\xed\xa0\x80", "a" + 3 * "\ufffd")  # one for each byte
 
+    def check_same_display(self, report, encoded, display):
+        """Both names are in the report, and every form of it tells them apart."""
+        entries = self.load(report)["entries"]
+        self.assertEqual([entry["path_display"] for entry in entries], [display, display])
+        self.assertEqual([base64.b64decode(entry["path_b64"]) for entry in entries], encoded)
+        rows = self.export_csv(report)
+        self.assertEqual([self.unescape(row["path"]) for row in rows], encoded)
+        text = self.export_bytes(report).decode("utf-8")
+        self.assertNotIn("\ufffd", text)
+        lines = [line for line in text.splitlines() if line.startswith("[NEW]")]
+        self.assertEqual([self.unescape(line[7:]) for line in lines], encoded)
+
+    def check_two_names(self, names, encoded, display):
+        self.mkdir("root")
+        self.init()
+        for name in names:
+            self.write(os.path.join("root", name), b"")
+        args = ["scan", "-b", "base.fim"]
+        document = self.run_json(*args, "--report", "report.json", code=1)
+        self.assertEqual(document["entries"], self.load("report.json")["entries"])
+        self.check_same_display("report.json", encoded, display)
+
+    @unittest.skipUnless(LINUX, "only Linux filesystems accept names that are not UTF-8")
+    def test_same_display_with_invalid_utf8(self):
+        self.check_two_names(
+            ["report\udcfe", "report\udcff"], [b"report\xfe", b"report\xff"], "report\ufffd"
+        )
+
+    @unittest.skipUnless(WINDOWS, "unpaired surrogates exist only in Windows names")
+    def test_same_display_with_unpaired_surrogate(self):
+        self.check_two_names(
+            ["a\ud800", "a\ud801"], [b"a\xed\xa0\x80", b"a\xed\xa0\x81"], "a" + 3 * "\ufffd"
+        )
+
+    def test_same_display_in_edited_report(self):
+        """Also where the filesystem does not allow such names."""
+        self.mkdir("root")
+        self.init()
+        for name in ("a", "b"):
+            self.write(os.path.join("root", name), b"")
+        self.run_json("scan", "-b", "base.fim", "--report", "report.json", code=1)
+        report = self.load("report.json")
+        encoded = [b"report\xfe", b"report\xff"]
+
+        def save(names, display):
+            report["entries"] = [
+                {
+                    "result": "new",
+                    "path_b64": base64.b64encode(name).decode("ascii"),
+                    "path_display": display,
+                }
+                for name in names
+            ]
+            self.save(report)
+
+        save(encoded, "report\ufffd")
+        self.check_same_display("edited.fim", encoded, "report\ufffd")
+        for names, display in (
+            (encoded, "rep0rt\ufffd"),  # looks like another file
+            (encoded[:1] * 2, "report\ufffd"),  # the same file twice
+            ([b"report", b"report\xff"], "report"),  # valid Unicode must be text
+        ):
+            with self.subTest(names=names, display=display):
+                save(names, display)
+                code, stdout, stderr = self.run_fim("export", "edited.fim")
+                self.assertEqual((code, stdout), (4, ""))
+                self.assertIn("invalid report", stderr)
+
     # verify
 
     def verify(self, results, code, *args, checksums=None, errors=""):

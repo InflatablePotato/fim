@@ -72,6 +72,34 @@ static void test_encode(void) {
     check_encode("a\xED\xA0\x80", true, "YQAA2A==", "a\xEF\xBF\xBD");
 }
 
+/* Two names that look the same to a human must stay two names. */
+static void check_distinct(const char *a, const char *b, bool utf16) {
+    const char *const names[] = {a, b};
+    fim_path_text texts[2];
+    for (size_t i = 0; i < COUNT(names); i++) {
+        CHECK(fim_path_encode(names[i], utf16, &texts[i]) == FIM_OK);
+        CHECK(texts[i].path == NULL && texts[i].path_b64 != NULL);
+        char *decoded = NULL;
+        CHECK(texts[i].path_b64 != NULL &&
+              fim_path_decode(texts[i].path_b64, utf16, &decoded) == FIM_OK);
+        CHECK_STR(decoded, names[i]);
+        free(decoded);
+    }
+    CHECK_STR(texts[0].path_display, texts[1].path_display);
+    CHECK(texts[0].path_b64 != NULL && texts[1].path_b64 != NULL &&
+          strcmp(texts[0].path_b64, texts[1].path_b64) != 0);
+    fim_path_text_free(&texts[0]);
+    fim_path_text_free(&texts[1]);
+}
+
+static void test_same_display(void) {
+    check_distinct("report\xFE", "report\xFF", false);
+    check_distinct("a\xED\xA0\x80", "a\xED\xA0\x81", false);
+    check_distinct("a\xED\xA0\x80", "a\xED\xA0\x81", true);
+    /* A name that really contains U+FFFD is text, so it has no display form. */
+    check_encode("report\xEF\xBF\xBD", false, NULL, NULL);
+}
+
 static fim_status validate(const char *path, bool windows) {
     return fim_path_validate(path, strlen(path), windows);
 }
@@ -111,6 +139,7 @@ static void test_join(void) {
 int main(void) {
     test_utf16();
     test_encode();
+    test_same_display();
     test_validate();
     test_join();
     return TEST_RESULT();
