@@ -71,6 +71,7 @@ fim_status fim_report_finish(fim_report *report, fim_comparison *comparison) {
     const fim_compare_totals *totals = fim_compare_get_totals(comparison);
     memcpy(report->results, totals->results, sizeof report->results);
     report->excluded = totals->excluded;
+    report->entries_with_streams = totals->streams_not_compared;
     report->differences = totals->differences;
     report->incomplete = totals->incomplete;
     report->exit_code = fim_report_exit_code(totals->differences, totals->incomplete);
@@ -207,6 +208,28 @@ static fim_status add_warnings(fim_json_writer *w, yyjson_mut_val *root, const f
     return status;
 }
 
+static fim_status add_stream_changes(fim_json_writer *w, yyjson_mut_val *object,
+                                     const fim_stream_changes *changes) {
+    yyjson_mut_doc *doc = w->doc;
+    yyjson_mut_val *list = yyjson_mut_obj_add_arr(doc, object, "streams");
+    fim_json_check(w, list != NULL);
+    fim_status status = FIM_OK;
+    for (size_t i = 0; status == FIM_OK && i < changes->count; i++) {
+        const fim_stream_change *change = &changes->items[i];
+        yyjson_mut_val *item = yyjson_mut_arr_add_obj(doc, list);
+        status = ADD_PATH(w, item, change->name, "name");
+        fim_json_check(
+            w, yyjson_mut_obj_add_str(doc, item, "change", fim_stream_change_name(change->kind)));
+        if (change->kind != FIM_STREAM_ADDED) {
+            fim_json_check(w, yyjson_mut_obj_add_uint(doc, item, "old_size", change->old_size));
+        }
+        if (change->kind != FIM_STREAM_REMOVED) {
+            fim_json_check(w, yyjson_mut_obj_add_uint(doc, item, "new_size", change->new_size));
+        }
+    }
+    return status;
+}
+
 static fim_status add_finding(fim_json_writer *w, yyjson_mut_val *list,
                               const fim_finding *finding) {
     yyjson_mut_doc *doc = w->doc;
@@ -235,6 +258,9 @@ static fim_status add_finding(fim_json_writer *w, yyjson_mut_val *list,
     }
     if (finding->fields.count > 0) {
         fim_json_add_texts(w, object, "fields", finding->fields.items, finding->fields.count);
+    }
+    if (status == FIM_OK && finding->streams.count > 0) {
+        status = add_stream_changes(w, object, &finding->streams);
     }
     if (finding->error != FIM_OK) {
         fim_json_check(

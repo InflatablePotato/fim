@@ -26,6 +26,13 @@ typedef struct {
     char *value; /* as base64, which has only one spelling for each value */
 } fim_xattr;
 
+/* An alternate data stream of a file or directory on Windows. */
+typedef struct {
+    char *name; /* without the ":" before and the ":$DATA" after it, in the internal form */
+    uint64_t size;
+    char *hash;
+} fim_stream;
+
 /* What is known about one object. A field that is absent is NULL or has its has_ flag clear. */
 typedef struct {
     char *path; /* relative to the root, in the internal form of core/path.h */
@@ -51,9 +58,9 @@ typedef struct {
     bool has_xattrs;   /* the object was asked for attributes; those that it has follow */
     fim_xattr *xattrs; /* in strictly ascending order of their names */
     size_t xattr_count;
-    /* It had "streams". They are checked when read, but not kept, compared or written before
-     * Milestone 5. */
-    bool has_streams;
+    bool has_streams;    /* the object was asked for streams; those that it has follow */
+    fim_stream *streams; /* in strictly ascending order of the bytes of their names */
+    size_t stream_count;
 } fim_entry;
 
 typedef struct {
@@ -84,8 +91,7 @@ typedef struct {
     uint64_t ok;                     /* all entries again, by status */
     uint64_t errors;
     uint64_t skipped[FIM_SKIP_COUNT];
-    uint64_t hashed;       /* entries with a hash; not in the file */
-    uint64_t with_streams; /* entries with has_streams; not in the file */
+    uint64_t hashed; /* entries with a hash; not in the file */
 } fim_baseline_counts;
 
 typedef struct {
@@ -107,6 +113,9 @@ typedef struct {
 fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry);
 
 void fim_entry_free(fim_entry *entry);
+
+/* Forgets the streams and that the object was asked for them. */
+void fim_entry_free_streams(fim_entry *entry);
 
 /* On success the caller calls fim_entry_free. */
 fim_status fim_entry_copy(const fim_entry *entry, fim_entry *copy);

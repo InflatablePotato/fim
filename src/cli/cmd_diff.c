@@ -215,7 +215,6 @@ static fim_status describe_diff(const fim_args *args, const fim_baseline *old,
     report->new.baseline = new;
     report->platform = new->platform;
     report->includes_unchanged = args->format == FIM_FORMAT_JSON || args->verbose;
-    report->entries_with_streams = old->counts.with_streams + new->counts.with_streams;
     report->other_platform = old->platform != new->platform;
     report->different_algorithms = old->algorithm != new->algorithm;
     return status == FIM_OK ? compare_options(old, new, &report->options_differ) : status;
@@ -250,8 +249,7 @@ static int compare_baselines(const fim_args *args, const fim_baseline *old, cons
                                        .xattr_name_count = new->options.xattr_name_count,
                                        .keep_unchanged = report.includes_unchanged,
                                        .ignore_content = report.different_algorithms,
-                                       .incomplete = report.options_differ.count > 0 ||
-                                                     report.entries_with_streams > 0,
+                                       .incomplete = report.options_differ.count > 0,
                                        .is_covered = is_covered_by_new,
                                        .context = &run};
         status = fim_compare_new(&options, &comparison);

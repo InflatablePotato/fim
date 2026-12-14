@@ -40,8 +40,8 @@ typedef struct {
     uint64_t excluded;
     bool differences;
     bool incomplete;
-    fim_text_list options_differ; /* names of options, or "algorithm" */
-    uint64_t entries_with_streams;
+    fim_text_list options_differ;  /* names of options, or "algorithm" */
+    uint64_t entries_with_streams; /* only on one side, so they were not compared */
 
     bool other_platform; /* warnings */
     bool other_target;

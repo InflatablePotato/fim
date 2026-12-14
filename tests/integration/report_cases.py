@@ -854,25 +854,90 @@ class ReportCases:
             )
             self.assertIn("Result: NO DIFFERENCES (exit 0)", stdout)
 
-    def test_diff_streams(self):
-        """Not compared before Milestone 5, so the result cannot be complete."""
+    def make_windows_baseline(self):
+        """Makes a baseline on any platform look like one from Windows, without streams."""
         self.make_tree()
         self.init()
         baseline = self.load()
-        baseline["platform"] = "windows"
-        baseline["root"] = "C:\\root"
-        for entry in baseline["files"]:
-            for name in ("mode", "uid", "gid"):
-                entry.pop(name, None)
-            entry.pop("xattr", None)
+        baseline.update(platform="windows", root="C:\\root")
         baseline["options"]["xattr_names"] = []
+        for entry in baseline["files"]:
+            for name in ("mode", "uid", "gid", "xattr", "streams"):
+                entry.pop(name, None)
+        return baseline
+
+    def test_diff_streams(self):
+        baseline = self.make_windows_baseline()
+        entry = next(entry for entry in baseline["files"] if entry["path"] == "dir-x")
+        entry["streams"] = []
         self.save(baseline, "old.fim")
-        regular = next(entry for entry in baseline["files"] if entry["type"] == "regular")
-        regular["streams"] = [{"name": "x", "size": 1, "hash": sha256(b"x")}]
+        x = {"name": "x", "size": 1, "hash": sha256(b"x")}
+        yy = {"name": "y;y", "size": 2, "hash": sha256(b"yy")}
+        entry["streams"] = [x, yy]
         self.save(baseline, "new.fim")
+        self.diff(["[MOD]  dir-x (stream added: x, 1 bytes; stream added: y;y, 2 bytes)"], 1)
+        self.diff(
+            ["[MOD]  dir-x (stream removed: x, 1 bytes; stream removed: y;y, 2 bytes)"],
+            1,
+            old="new.fim",
+            new="old.fim",
+        )
+        entry["streams"] = [dict(x, size=3, hash=sha256(b"xxx"))]
+        self.save(baseline, "old.fim")
+        document = self.run_json("diff", "old.fim", "new.fim", "--report", "report.json", code=1)
+        self.assertEqual(
+            [entry for entry in document["entries"] if entry["result"] != "ok"],
+            [
+                {
+                    "result": "modified",
+                    "path": "dir-x",
+                    "fields": ["streams"],
+                    "streams": [
+                        {"name": "x", "change": "changed", "old_size": 3, "new_size": 1},
+                        {"name": "y;y", "change": "added", "new_size": 2},
+                    ],
+                }
+            ],
+        )
+        row = next(row for row in self.export_csv("report.json") if row["path"] == "dir-x")
+        self.assertEqual(row["streams"], "x:changed:3:1;y\\x3By:added::2")
+        text = self.export_bytes("report.json").decode()
+        self.assertIn("stream changed: x, 3 -> 1 bytes; stream added: y;y, 2 bytes)", text)
+
+        del entry["streams"]
+        self.save(baseline, "old.fim")
         for old, new in (("old.fim", "new.fim"), ("new.fim", "old.fim")):
             stdout = self.diff([], 3, old=old, new=new)
-            self.assertIn("Not compared by this version: streams of 1 entries\n", stdout)
+            self.assertIn("Streams not compared: 1 entries (only one side", stdout)
+
+    def test_edited_stream_changes(self):
+        baseline = self.make_windows_baseline()
+        entry = baseline["files"][0]
+        entry["streams"] = []
+        self.save(baseline, "old.fim")
+        entry["streams"] = [{"name": "x", "size": 1, "hash": sha256(b"x")}]
+        self.save(baseline, "new.fim")
+        report = self.run_json("diff", "old.fim", "new.fim", code=1)
+        good = report["entries"][0]["streams"][0]
+        edits = {
+            "no list": lambda e: e.pop("streams"),
+            "empty list": lambda e: e.update(streams=[]),
+            "no field": lambda e: e.update(fields=["content"]),
+            "twice": lambda e: e.update(streams=[good, good]),
+            "old size": lambda e: e.update(streams=[dict(good, old_size=1)]),
+            "no size": lambda e: e.update(streams=[{"name": "x", "change": "added"}]),
+            "kind": lambda e: e.update(streams=[dict(good, change="other")]),
+            "name": lambda e: e.update(streams=[dict(good, name="a:b")]),
+            "result": lambda e: e.update(result="metadata"),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name):
+                edited = json.loads(json.dumps(report))
+                edit(edited["entries"][0])
+                self.rewrite_file("edited.json", json.dumps(edited).encode())
+                code, stdout, stderr = self.run_fim("export", "edited.json")
+                self.assertEqual((code, stdout), (4, ""))
+                self.assertIn("edited.json: invalid report", stderr)
 
     def test_diff_errors(self):
         self.make_tree()
@@ -962,7 +1027,7 @@ class ReportCases:
         found = sorted(self.unescape(row["path"]) for row in rows)
         self.assertEqual(found, sorted(os.fsencode(name) for name in names))
         for row in rows:
-            self.assertEqual(len(row), 16)
+            self.assertEqual(len(row), 17)
             self.assertNotIn(None, row)
             self.assertNotIn(row["path"][0], "=+-@\t")
         self.assertIn("\\x3D1+1", [row["path"] for row in rows])
@@ -1029,20 +1094,19 @@ class ReportCases:
         self.load()
 
     def test_export_streams(self):
-        self.make_tree()
-        self.init()
-        baseline = self.load()
-        baseline.update(platform="windows", root="C:\\root")
-        baseline["options"]["xattr_names"] = []
-        for entry in baseline["files"]:
-            for name in ("mode", "uid", "gid", "xattr"):
-                entry.pop(name, None)
-        baseline["files"][0]["streams"] = [{"name": "x", "size": 1, "hash": sha256(b"x")}]
+        baseline = self.make_windows_baseline()
+        digest = sha256(b"x")
+        baseline["files"][0]["streams"] = [
+            {"name": "=x", "size": 1, "hash": digest},
+            {"name": "y;y", "size": 1, "hash": digest},
+        ]
         self.save(baseline)
-        warning = b"fim: edited.fim: warning: the baseline has streams, which only JSON shows\n"
-        for name in ("text", "csv"):
-            output = self.export_bytes("edited.fim", "-f", name, code=3, errors=warning)
-            self.assertIn(b"dir-x", output)
+        text = self.export_bytes("edited.fim").decode()
+        self.assertIn(f"\n  stream     =x (1 bytes, {digest})\n", text)
+        self.assertIn(f"\n  stream     y;y (1 bytes, {digest})\n", text)
+        rows = self.export_csv("edited.fim")
+        self.assertEqual(rows[0]["streams"], f"\\x3Dx:1:{digest};y\\x3By:1:{digest}")
+        self.assertEqual(rows[1]["streams"], "")
         self.assertIn(b"streams", self.export_bytes("edited.fim", "-f", "json"))
 
     def test_export_invalid(self):

@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdlib.h>
 
 #include "cli/baseline_file.h"
@@ -63,6 +64,12 @@ static void add_entry(fim_buffer *b, const fim_entry *entry) {
         fim_buffer_format(b, " (%s)", entry->hash);
     }
     fim_buffer_add(b, "\n");
+    for (size_t i = 0; i < entry->stream_count; i++) {
+        const fim_stream *stream = &entry->streams[i];
+        fim_buffer_format(b, "%-13s", "  stream");
+        fim_buffer_add_name(b, stream->name);
+        fim_buffer_format(b, " (%" PRIu64 " bytes, %s)\n", stream->size, stream->hash);
+    }
 }
 
 static void add_text(fim_buffer *b, const export_input *input) {
@@ -139,10 +146,6 @@ int fim_run_export(const fim_args *args) {
                               fim_status_message(status));
         }
         exit_code = fim_status_exit_code(status);
-        if (args->format != FIM_FORMAT_JSON && input.baseline.counts.with_streams > 0) {
-            fim_print_message(path, "warning: the baseline has streams, which only JSON shows");
-            exit_code = fim_exit_code_worst(exit_code, FIM_EXIT_IO);
-        }
     }
     free_input(&input);
     fim_output_close(output);

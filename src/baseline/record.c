@@ -1,6 +1,7 @@
 #include "baseline/record.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "core/hash_file.h"
 #include "core/path.h"
@@ -79,6 +80,71 @@ static fim_status set_xattrs(const fim_node *node, fim_entry *entry) {
     return FIM_OK;
 }
 
+static fim_status hash_stream(const fim_node *node, const char *name, fim_algorithm algorithm,
+                              fim_stream *stream) {
+    fim_node opened;
+    fim_status status = fim_fs_open_stream(node, name, &opened);
+    if (status != FIM_OK) {
+        return status == FIM_ERR_NOT_FOUND ? FIM_ERR_CHANGED : status; /* it was listed */
+    }
+    char hash[FIM_DIGEST_TEXT_SIZE];
+    stream->size = opened.metadata.size;
+    status = fim_hash_node(&opened, algorithm, hash);
+    (void)fim_fs_close(&opened); /* only read from, so nothing can be lost */
+    if (status == FIM_OK) {
+        status = fim_copy_text(name, &stream->name);
+    }
+    return status == FIM_OK ? fim_copy_text(hash, &stream->hash) : status;
+}
+
+static bool is_same_list(const fim_stream_list *list, const fim_entry *entry) {
+    bool same = list->supported && list->count == entry->stream_count;
+    for (size_t i = 0; same && i < list->count; i++) {
+        same = strcmp(list->items[i].name, entry->streams[i].name) == 0 &&
+               list->items[i].size == entry->streams[i].size;
+    }
+    return same;
+}
+
+static fim_status hash_streams(const fim_node *node, fim_algorithm algorithm, fim_entry *entry) {
+    fim_stream_list list;
+    fim_status status = fim_fs_list_streams(node, &list);
+    if (status != FIM_OK || !list.supported) {
+        return status;
+    }
+    entry->has_streams = true;
+    if (list.count > 0) {
+        entry->streams = calloc(list.count, sizeof *entry->streams);
+        status = entry->streams == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    }
+    for (size_t i = 0; status == FIM_OK && i < list.count; i++) {
+        status = hash_stream(node, list.items[i].name, algorithm,
+                             &entry->streams[entry->stream_count++]);
+    }
+    bool any = list.count > 0;
+    fim_fs_stream_list_free(&list);
+    if (status != FIM_OK || !any) {
+        return status;
+    }
+    /* One that was added, removed or rewritten meanwhile. */
+    status = fim_fs_list_streams(node, &list);
+    if (status == FIM_OK) {
+        status = is_same_list(&list, entry) ? FIM_OK : FIM_ERR_CHANGED;
+        fim_fs_stream_list_free(&list);
+    }
+    return status;
+}
+
+/* Tries once more if the streams changed. On failure the caller frees what the entry has. */
+static fim_status set_streams(const fim_node *node, fim_algorithm algorithm, fim_entry *entry) {
+    fim_status status = hash_streams(node, algorithm, entry);
+    if (fim_status_is_change(status)) {
+        fim_entry_free_streams(entry);
+        status = hash_streams(node, algorithm, entry);
+    }
+    return status;
+}
+
 /* Finds out what cannot be known without opening the object. */
 static fim_status read_object(const fim_walk_entry *object, const fim_open_options *open,
                               fim_algorithm algorithm, bool read_content, fim_entry *entry) {
@@ -98,7 +164,13 @@ static fim_status read_object(const fim_walk_entry *object, const fim_open_optio
         }
     }
     /* Only now, because a second attempt at hashing opens the file again. */
-    fim_status status = set_xattrs(node, entry);
+    fim_status status = FIM_OK;
+    if (read_content && (object->type == FIM_TYPE_REGULAR || object->type == FIM_TYPE_DIRECTORY)) {
+        status = set_streams(node, algorithm, entry);
+    }
+    if (status == FIM_OK) {
+        status = set_xattrs(node, entry);
+    }
     return status == FIM_OK ? set_link_target(node, entry) : status;
 }
 

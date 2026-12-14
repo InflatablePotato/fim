@@ -80,7 +80,6 @@ static fim_status describe_scan(const fim_args *args, const fim_baseline *baseli
     report->scan_exclude_icase = args->exclude_ignore_case;
     report->platform = fim_fs_platform();
     report->includes_unchanged = args->format == FIM_FORMAT_JSON || args->verbose;
-    report->entries_with_streams = baseline->counts.with_streams;
     report->other_platform = baseline->platform != report->platform;
     report->other_target = strcmp(target, baseline->root) != 0;
     return status;

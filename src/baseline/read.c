@@ -357,24 +357,9 @@ static fim_status parse_xattr(yyjson_val *object, const fim_baseline_options *op
     return FIM_OK;
 }
 
-/* The name without the ":" and ":$DATA" around it. Windows allows 255 UTF-16 units. */
-static fim_status check_stream_name(const char *name) {
-    if (name[strcspn(name, "/\\:")] != '\0') {
-        return FIM_ERR_INVALID_PATH;
-    }
-    uint16_t *units;
-    size_t count;
-    fim_status status = fim_path_to_utf16(name, &units, &count);
-    if (status == FIM_OK) {
-        free(units);
-        status = count <= 255 ? FIM_OK : FIM_ERR_INVALID_PATH;
-    }
-    return status;
-}
-
-/* Checks one stream and replaces *previous, the name of the one before it or NULL. */
-static fim_status parse_stream(yyjson_val *object, fim_algorithm algorithm, char **previous,
-                               fim_baseline_error *error) {
+/* Reads one stream. Its name must come after previous, unless that is NULL. */
+static fim_status parse_stream(yyjson_val *object, fim_algorithm algorithm, const char *previous,
+                               fim_stream *stream, fim_baseline_error *error) {
     enum { NAME, NAME_B64, SIZE, HASH, N };
     static const char *const names[N] = {"name", "name_b64", "size", "hash"};
     yyjson_val *values[N];
@@ -382,25 +367,19 @@ static fim_status parse_stream(yyjson_val *object, fim_algorithm algorithm, char
     if (status != FIM_OK) {
         return status;
     }
-    uint64_t size;
     const char *hash = fim_json_text(values[HASH]);
-    if (!fim_json_number(values[SIZE], UINT64_MAX, &size) || hash == NULL ||
+    if (!fim_json_number(values[SIZE], UINT64_MAX, &stream->size) || hash == NULL ||
         !fim_digest_text_is_valid(algorithm, hash)) {
         return fim_json_invalid(error, "invalid or missing \"size\" or \"hash\" of a stream");
     }
-    char *name = NULL;
-    status = fim_json_path(values[NAME], values[NAME_B64], true, &name);
-    if (status == FIM_OK) {
-        status = check_stream_name(name);
+    status = fim_json_stream_name(values[NAME], values[NAME_B64], true, &stream->name);
+    if (status == FIM_ERR_INVALID_PATH) {
+        return fim_json_invalid(error, "invalid or missing \"name\" of a stream");
     }
-    if (status == FIM_OK && *previous != NULL && strcmp(*previous, name) >= 0) {
-        status = fim_json_invalid(error, "duplicate stream, or streams out of order");
-    } else if (status != FIM_OK && status != FIM_ERR_NO_MEMORY) {
-        status = fim_json_invalid(error, "invalid or missing \"name\" of a stream");
+    if (status == FIM_OK && previous != NULL && strcmp(previous, stream->name) >= 0) {
+        return fim_json_invalid(error, "duplicate stream, or streams out of order");
     }
-    free(*previous);
-    *previous = name;
-    return status;
+    return status == FIM_OK ? fim_copy_text(hash, &stream->hash) : status;
 }
 
 /* An empty list means that streams were looked for and there are none. */
@@ -413,15 +392,21 @@ static fim_status parse_streams(yyjson_val *list, const fim_baseline *baseline, 
         (entry->type != FIM_TYPE_REGULAR && entry->type != FIM_TYPE_DIRECTORY)) {
         return fim_json_invalid(error, "invalid \"streams\", or one that does not belong here");
     }
-    char *previous = NULL;
-    fim_status status = FIM_OK;
+    entry->has_streams = true;
+    size_t count = yyjson_arr_size(list);
+    if (count == 0) {
+        return FIM_OK;
+    }
+    entry->streams = calloc(count, sizeof *entry->streams);
+    fim_status status = entry->streams == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    const char *previous = NULL;
     yyjson_arr_iter iterator = yyjson_arr_iter_with(list);
     for (yyjson_val *item = yyjson_arr_iter_next(&iterator); status == FIM_OK && item != NULL;
          item = yyjson_arr_iter_next(&iterator)) {
-        status = parse_stream(item, baseline->algorithm, &previous, error);
+        fim_stream *stream = &entry->streams[entry->stream_count++];
+        status = parse_stream(item, baseline->algorithm, previous, stream, error);
+        previous = stream->name;
     }
-    free(previous);
-    entry->has_streams = true;
     return status;
 }
 

@@ -126,7 +126,7 @@ static void test_fields(void) {
     CHECK(b.options.exclude_count == 1 && b.options.max_depth == 3 && b.options.include_offline);
     CHECK(!b.options.exclude_icase && !b.options.follow_symlinks && !b.options.cross_mounts);
     CHECK(b.counts.errors == 2 && b.counts.skipped[FIM_SKIP_PSEUDO_FS] == 1);
-    CHECK(b.counts.ok == 4 && b.counts.hashed == 2 && b.counts.with_streams == 0);
+    CHECK(b.counts.ok == 4 && b.counts.hashed == 2);
     CHECK(b.counts.types[FIM_COUNT_REGULAR] == 4 && b.counts.types[FIM_COUNT_OTHER] == 1);
     CHECK(b.options.exclude_file_count == 2);
     CHECK_STR(b.options.exclude_files[1], "b.fim.sig");
@@ -387,7 +387,28 @@ static void test_xattr(void) {
     free(changed);
 }
 
-/* This field of Milestone 5 is checked already, although nothing writes it yet. */
+/* What is written must be read back as the same thing, so writing it again gives the same text. */
+static void check_round_trip(const char *text) {
+    fim_baseline baseline;
+    fim_baseline_error error;
+    char *first = NULL;
+    char *second = NULL;
+    size_t first_size = 0;
+    size_t second_size = 0;
+    CHECK(parse(text, &baseline, &error) == FIM_OK);
+    size_t count = baseline.entry_count;
+    CHECK(fim_baseline_write(&baseline, &first, &first_size) == FIM_OK);
+    fim_baseline_free(&baseline);
+    CHECK(fim_baseline_parse(first, first_size, &baseline, &error) == FIM_OK);
+    CHECK(baseline.entry_count == count);
+    CHECK(fim_baseline_write(&baseline, &second, &second_size) == FIM_OK);
+    fim_baseline_free(&baseline);
+    CHECK(first_size == second_size && first != NULL && second != NULL &&
+          memcmp(first, second, first_size) == 0);
+    free(first);
+    free(second);
+}
+
 static void test_streams(void) {
 #define STREAMS(list) "\"streams\":[" list "],\"owner_sid\""
 #define STREAM(name) "{" name ",\"size\":26,\"hash\":\"sha256:" HEX64 "\"}"
@@ -421,31 +442,29 @@ static void test_streams(void) {
     char *text = replace(windows_text, from, STREAMS(""));
     fim_baseline baseline;
     fim_baseline_error error;
-    CHECK(parse(text, &baseline, &error) == FIM_OK && baseline.counts.with_streams == 1);
-    fim_baseline_free(&baseline);
-    free(text);
-}
-
-/* What is written must be read back as the same thing, so writing it again gives the same text. */
-static void check_round_trip(const char *text) {
-    fim_baseline baseline;
-    fim_baseline_error error;
-    char *first = NULL;
-    char *second = NULL;
-    size_t first_size = 0;
-    size_t second_size = 0;
     CHECK(parse(text, &baseline, &error) == FIM_OK);
-    size_t count = baseline.entry_count;
-    CHECK(fim_baseline_write(&baseline, &first, &first_size) == FIM_OK);
+    size_t last = baseline.entry_count - 1;
+    CHECK(baseline.entries[last].has_streams && baseline.entries[last].stream_count == 0);
     fim_baseline_free(&baseline);
-    CHECK(fim_baseline_parse(first, first_size, &baseline, &error) == FIM_OK);
-    CHECK(baseline.entry_count == count);
-    CHECK(fim_baseline_write(&baseline, &second, &second_size) == FIM_OK);
+    check_round_trip(text);
+    free(text);
+
+    text = replace(windows_text, from,
+                   STREAMS(STREAM("\"name\":\"a;b\"") "," STREAM("\"name_b64\":\"YgAA2A==\"")));
+    CHECK(parse(text, &baseline, &error) == FIM_OK);
+    const fim_entry *entry = &baseline.entries[last];
+    CHECK(entry->stream_count == 2 && entry->streams[0].size == 26);
+    CHECK_STR(entry->streams[0].name, "a;b");
+    CHECK_STR(entry->streams[1].name, "b\xED\xA0\x80");
+    fim_entry copy;
+    CHECK(fim_entry_copy(entry, &copy) == FIM_OK);
+    CHECK(copy.has_streams && copy.stream_count == 2);
+    CHECK_STR(copy.streams[1].name, entry->streams[1].name);
+    CHECK_STR(copy.streams[1].hash, entry->streams[1].hash);
+    fim_entry_free(&copy);
     fim_baseline_free(&baseline);
-    CHECK(first_size == second_size && first != NULL && second != NULL &&
-          memcmp(first, second, first_size) == 0);
-    free(first);
-    free(second);
+    check_round_trip(text);
+    free(text);
 }
 
 static void test_helpers(void) {

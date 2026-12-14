@@ -43,6 +43,20 @@ static void add_metadata(fim_json_writer *w, yyjson_mut_val *object, const fim_e
     }
 }
 
+static fim_status add_streams(fim_json_writer *w, yyjson_mut_val *object, const fim_entry *entry) {
+    yyjson_mut_val *list = yyjson_mut_obj_add_arr(w->doc, object, "streams");
+    fim_json_check(w, list != NULL);
+    fim_status status = FIM_OK;
+    for (size_t i = 0; status == FIM_OK && i < entry->stream_count; i++) {
+        const fim_stream *stream = &entry->streams[i];
+        yyjson_mut_val *item = yyjson_mut_arr_add_obj(w->doc, list);
+        status = fim_json_add_path(w, item, stream->name, true, "name", "name_b64", NULL);
+        fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, item, "size", stream->size));
+        fim_json_check(w, yyjson_mut_obj_add_str(w->doc, item, "hash", stream->hash));
+    }
+    return status;
+}
+
 static fim_status add_entry(fim_json_writer *w, yyjson_mut_val *files, const fim_entry *entry,
                             bool utf16) {
     yyjson_mut_doc *doc = w->doc;
@@ -75,6 +89,9 @@ static fim_status add_entry(fim_json_writer *w, yyjson_mut_val *files, const fim
     }
     if (entry->hash != NULL) {
         fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "hash", entry->hash));
+    }
+    if (status == FIM_OK && entry->has_streams) {
+        status = add_streams(w, object, entry);
     }
     return status;
 }

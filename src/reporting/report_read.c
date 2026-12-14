@@ -17,9 +17,9 @@ static const char *const option_names[] = {"algorithm",       "exclude",        
                                            "exclude_icase",   "follow_symlinks", "cross_mounts",
                                            "include_offline", "max_depth",       "xattr_names"};
 
-static const char *const field_names[] = {"content",   "link_target", "size", "mtime",
-                                          "nlink",     "mode",        "uid",  "gid",
-                                          "owner_sid", "win_attrs"};
+static const char *const field_names[] = {"content", "streams",   "link_target", "size",
+                                          "mtime",   "nlink",     "mode",        "uid",
+                                          "gid",     "owner_sid", "win_attrs"};
 
 /* Returns the position of text, or count. */
 static size_t find_text(const char *const *texts, size_t count, const char *text) {
@@ -338,6 +338,64 @@ static fim_status parse_fields(yyjson_val *list, const fim_report *report, fim_f
     return FIM_OK;
 }
 
+static fim_status parse_stream_change(yyjson_val *object, fim_stream_changes *changes,
+                                      fim_baseline_error *error) {
+    enum { NAME, NAME_B64, NAME_DISPLAY, CHANGE, OLD_SIZE, NEW_SIZE, N };
+    static const char *const names[N] = {"name",   "name_b64", "name_display",
+                                         "change", "old_size", "new_size"};
+    yyjson_val *values[N];
+    fim_status status = fim_json_members(object, names, N, values, error);
+    if (status != FIM_OK) {
+        return status;
+    }
+    fim_stream_change change = {0};
+    const char *kind = fim_json_text(values[CHANGE]);
+    if (kind == NULL || !fim_stream_change_from_name(kind, &change.kind) ||
+        (values[OLD_SIZE] == NULL) != (change.kind == FIM_STREAM_ADDED) ||
+        (values[NEW_SIZE] == NULL) != (change.kind == FIM_STREAM_REMOVED) ||
+        (values[OLD_SIZE] != NULL &&
+         !fim_json_number(values[OLD_SIZE], UINT64_MAX, &change.old_size)) ||
+        (values[NEW_SIZE] != NULL &&
+         !fim_json_number(values[NEW_SIZE], UINT64_MAX, &change.new_size))) {
+        return fim_json_invalid(error, "invalid change or size of a stream");
+    }
+    status = fim_json_stream_name(values[NAME], values[NAME_B64], false, &change.name);
+    if (status == FIM_OK) {
+        /* Also checks the version for people. */
+        free(change.name);
+        status = copy_shown_path(&values[NAME], &change.name, error, "invalid name of a stream");
+    } else if (status == FIM_ERR_INVALID_PATH) {
+        status = fim_json_invalid(error, "invalid name of a stream");
+    }
+    if (status == FIM_OK && changes->count > 0 &&
+        strcmp(changes->items[changes->count - 1].name, change.name) >= 0) {
+        status = fim_json_invalid(error, "duplicate stream, or streams out of order");
+    }
+    if (status == FIM_OK) {
+        status = fim_stream_changes_add(changes, &change);
+    }
+    free(change.name);
+    return status;
+}
+
+/* The list must be there exactly if "fields" has "streams". */
+static fim_status parse_stream_changes(yyjson_val *list, fim_finding *finding,
+                                       fim_baseline_error *error) {
+    const fim_text_list *fields = &finding->fields;
+    bool expected =
+        find_text((const char *const *)fields->items, fields->count, "streams") < fields->count;
+    if ((yyjson_arr_size(list) > 0) != expected || (list != NULL && !expected)) {
+        return fim_json_invalid(error, "\"streams\" does not match \"fields\"");
+    }
+    fim_status status = FIM_OK;
+    yyjson_arr_iter iterator = yyjson_arr_iter_with(list);
+    for (yyjson_val *item = expected ? yyjson_arr_iter_next(&iterator) : NULL;
+         status == FIM_OK && item != NULL; item = yyjson_arr_iter_next(&iterator)) {
+        status = parse_stream_change(item, &finding->streams, error);
+    }
+    return status;
+}
+
 static bool parse_error_name(yyjson_val *value, fim_status *error) {
     const char *name = fim_json_text(value);
     return value == NULL || (name != NULL && fim_error_from_name(name, error));
@@ -354,6 +412,11 @@ static bool is_consistent(const fim_finding *finding) {
     bool has_errors = finding->error != FIM_OK || finding->baseline_error != FIM_OK;
     bool has_reason = finding->reason != FIM_REASON_NONE;
     if (finding->type_differs && (finding->result != FIM_RESULT_MODIFIED || has_fields)) {
+        return false;
+    }
+    bool may_have_streams =
+        finding->result == FIM_RESULT_MODIFIED || finding->result == FIM_RESULT_RENAMED;
+    if (finding->streams.count > 0 && !may_have_streams) {
         return false;
     }
     switch (finding->result) {
@@ -400,6 +463,7 @@ static fim_status parse_finding(yyjson_val *object, bool windows, const fim_repo
         NEW_PATH_DISPLAY,
         INFERRED,
         FIELDS,
+        STREAMS,
         OLD_TYPE,
         NEW_TYPE,
         ERROR_NAME,
@@ -407,11 +471,14 @@ static fim_status parse_finding(yyjson_val *object, bool windows, const fim_repo
         REASON,
         N
     };
-    static const char *const names[N] = {"result",           "path",     "path_b64",
-                                         "path_display",     "old_path", "old_path_b64",
-                                         "old_path_display", "new_path", "new_path_b64",
-                                         "new_path_display", "inferred", "fields",
-                                         "old_type",         "new_type", "error",
+    static const char *const names[N] = {"result",           "path",
+                                         "path_b64",         "path_display",
+                                         "old_path",         "old_path_b64",
+                                         "old_path_display", "new_path",
+                                         "new_path_b64",     "new_path_display",
+                                         "inferred",         "fields",
+                                         "streams",          "old_type",
+                                         "new_type",         "error",
                                          "baseline_error",   "reason"};
     yyjson_val *values[N];
     fim_status status = fim_json_members(object, names, N, values, error);
@@ -437,6 +504,9 @@ static fim_status parse_finding(yyjson_val *object, bool windows, const fim_repo
     }
     if (status == FIM_OK) {
         status = parse_fields(values[FIELDS], report, finding, error);
+    }
+    if (status == FIM_OK) {
+        status = parse_stream_changes(values[STREAMS], finding, error);
     }
     if (status != FIM_OK) {
         return status;

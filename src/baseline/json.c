@@ -246,6 +246,34 @@ fim_status fim_json_path(yyjson_val *plain, yyjson_val *base64, bool utf16, char
     return plain != NULL ? fim_copy_text(text, path) : fim_path_decode(text, utf16, path);
 }
 
+/* Windows allows 255 UTF-16 units, without the ":" and ":$DATA" around them. */
+static fim_status check_stream_name(const char *name) {
+    if (name[strcspn(name, "/\\:")] != '\0') {
+        return FIM_ERR_INVALID_PATH;
+    }
+    uint16_t *units;
+    size_t count;
+    fim_status status = fim_path_to_utf16(name, &units, &count);
+    if (status == FIM_OK) {
+        free(units);
+        status = count <= 255 ? FIM_OK : FIM_ERR_INVALID_PATH;
+    }
+    return status;
+}
+
+fim_status fim_json_stream_name(yyjson_val *plain, yyjson_val *base64, bool utf16, char **name) {
+    *name = NULL;
+    fim_status status = fim_json_path(plain, base64, utf16, name);
+    if (status == FIM_OK) {
+        status = check_stream_name(*name);
+    }
+    if (status != FIM_OK) {
+        free(*name);
+        *name = NULL;
+    }
+    return status == FIM_OK || status == FIM_ERR_NO_MEMORY ? status : FIM_ERR_INVALID_PATH;
+}
+
 /* The version for people must say what the real name says. */
 static fim_status check_display(const char *path, bool utf16, const char *display) {
     if (display == NULL) {
