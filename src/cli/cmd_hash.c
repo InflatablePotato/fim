@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "baseline/json.h"
 #include "cli/commands.h"
 #include "cli/output.h"
 #include "core/exclude.h"
@@ -14,6 +15,8 @@ typedef struct {
     const char *operand; /* the path on the command line that is being hashed */
     bool printed;        /* a block has been printed, so the next needs a blank line */
     int exit_code;
+    fim_json_writer json; /* used only for FIM_FORMAT_JSON */
+    yyjson_mut_val *entries;
 } hash_run;
 
 /*
@@ -131,6 +134,61 @@ static void report_error(hash_run *run, const char *name, fim_status status) {
     run->exit_code = fim_status_exit_code(status);
 }
 
+/* Adds an object to the JSON output. path is empty if the user named it. */
+static fim_status add_object(hash_run *run, const char *name, const fim_walk_entry *entry) {
+    fim_json_writer *w = &run->json;
+    fim_node *node = entry->node;
+    fim_file_type type = node != NULL ? node->metadata.type : entry->type;
+    fim_status found = entry->status;
+    if (found == FIM_OK && type == FIM_TYPE_DIRECTORY && entry->limit == FIM_ENTERED &&
+        !node->followed_link) {
+        return FIM_OK; /* what is in it says more */
+    }
+    char digest[FIM_DIGEST_TEXT_SIZE];
+    if (found == FIM_OK && type == FIM_TYPE_REGULAR) {
+        found = fim_hash_with_retry(entry->parent, entry->name, &run->options->open, entry->retried,
+                                    node, run->args->algorithm, digest);
+    }
+    if (found == FIM_ERR_NO_MEMORY || found == FIM_ERR_CRYPTO || found == FIM_ERR_INTERRUPTED) {
+        return found;
+    }
+    const char *target = NULL;
+    char *allocated = NULL;
+    fim_status status = found == FIM_OK ? get_target(node, &target, &allocated) : FIM_OK;
+
+    yyjson_mut_val *object = yyjson_mut_arr_add_obj(w->doc, run->entries);
+    if (status == FIM_OK) {
+        status = fim_json_add_path(w, object, name, false, "path", "path_b64", "path_display");
+    }
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, object, "type", fim_type_name(type)));
+    const char *result = found == FIM_OK ? "ok" : fim_status_is_skip(found) ? "skipped" : "error";
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, object, "status", result));
+    if (found == FIM_OK && type == FIM_TYPE_REGULAR) {
+        fim_json_add_copy(w, object, "hash", digest);
+    }
+    if (status == FIM_OK && target != NULL) {
+        status = fim_json_add_path(w, object, target, false, "link_target", "link_target_b64",
+                                   "link_target_display");
+    }
+    free(allocated);
+    if (found == FIM_OK) {
+        return status;
+    }
+    if (fim_status_is_skip(found)) {
+        fim_json_check(w, yyjson_mut_obj_add_str(w->doc, object, "reason",
+                                                 fim_skip_reason_name(found == FIM_ERR_OFFLINE
+                                                                          ? FIM_SKIP_PLACEHOLDER
+                                                                          : FIM_SKIP_PSEUDO_FS)));
+    } else {
+        fim_json_check(
+            w, yyjson_mut_obj_add_str(w->doc, object, "error", fim_operand_error_name(found)));
+    }
+    if (!fim_status_is_skip(found) || entry->path[0] == '\0') {
+        run->exit_code = fim_status_exit_code(found);
+    }
+    return status;
+}
+
 /* Reports one object. Fails only if standard output does or on Ctrl-C, which end the command. */
 static fim_status hash_entry(void *context, const fim_walk_entry *entry) {
     hash_run *run = context;
@@ -140,6 +198,11 @@ static fim_status hash_entry(void *context, const fim_walk_entry *entry) {
     if (entry->path[0] != '\0') {
         status = fim_path_join(run->operand, entry->path, &joined);
         name = status == FIM_OK ? joined : entry->path;
+    }
+    if (status == FIM_OK && run->args->format == FIM_FORMAT_JSON) {
+        status = add_object(run, name, entry);
+        free(joined);
+        return status;
     }
     if (status == FIM_OK) {
         status = print_object(run, name, entry);
@@ -194,6 +257,32 @@ static fim_status hash_operand(hash_run *run) {
     return status;
 }
 
+static fim_status start_json(hash_run *run) {
+    fim_json_writer *w = &run->json;
+    yyjson_mut_val *root;
+    fim_status status = fim_json_start(w, "fim-hash", &root);
+    if (status == FIM_OK) {
+        fim_json_check(w, yyjson_mut_obj_add_str(w->doc, root, "algorithm",
+                                                 fim_algorithm_name(run->args->algorithm)));
+        run->entries = yyjson_mut_arr(w->doc); /* added at the end */
+    }
+    return status;
+}
+
+/* status is the result of the command so far. */
+static fim_status finish_json(hash_run *run, fim_status status) {
+    fim_json_writer *w = &run->json;
+    if (status == FIM_OK) {
+        yyjson_mut_val *root = yyjson_mut_doc_get_root(w->doc);
+        fim_json_check(w, yyjson_mut_obj_add_int(w->doc, root, "exit_code", run->exit_code));
+        fim_json_check(w, yyjson_mut_obj_add_val(w->doc, root, "entries", run->entries));
+    }
+    char *text;
+    size_t size;
+    status = fim_json_finish(w, status, &text, &size);
+    return fim_print_bytes(status, text, size);
+}
+
 int fim_run_hash(const fim_args *args) {
     fim_exclude *exclude;
     fim_status status =
@@ -209,16 +298,23 @@ int fim_run_hash(const fim_args *args) {
                                 .exclude = exclude};
     hash_run run = {.args = args, .options = &options, .exit_code = FIM_EXIT_OK};
 
+    bool json = args->format == FIM_FORMAT_JSON;
+    run.operand = "standard output"; /* what an error is about if it has to do with no file */
+    status = json ? start_json(&run) : FIM_OK;
     for (size_t i = 0; status == FIM_OK && i < args->file_count; i++) {
         run.operand = args->files[i];
         status = hash_operand(&run);
-        if (status == FIM_ERR_INTERRUPTED) {
-            fim_print_message(NULL, fim_status_message(status));
-            run.exit_code = fim_status_exit_code(status);
-        } else if (status != FIM_OK) {
-            report_error(&run, status == FIM_ERR_NO_MEMORY ? run.operand : "standard output",
-                         status);
-        }
+    }
+    if (json) {
+        bool done = status == FIM_OK;
+        status = finish_json(&run, status);
+        run.operand = done ? "standard output" : run.operand;
+    }
+    if (status == FIM_ERR_INTERRUPTED) {
+        fim_print_message(NULL, fim_status_message(status));
+        run.exit_code = fim_status_exit_code(status);
+    } else if (status != FIM_OK) {
+        report_error(&run, status == FIM_ERR_IO ? "standard output" : run.operand, status);
     }
     fim_exclude_free(exclude);
     return run.exit_code;

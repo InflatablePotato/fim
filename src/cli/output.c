@@ -6,7 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "baseline/baseline.h"
+#include "cli/terminal.h"
 #include "core/path.h"
+#include "fs/fs.h"
 
 static bool is_control(const unsigned char *s, size_t length) {
     if (length == 1) {
@@ -66,6 +69,7 @@ static const char *status_label(fim_status status) {
 }
 
 void fim_print_error(const char *name, fim_status status) {
+    fim_progress_clear();
     char *escaped;
     if (fim_escape_name(name, &escaped) == FIM_OK) {
         (void)fprintf(stderr, "fim: %s%s: %s\n", status_label(status), escaped,
@@ -80,7 +84,42 @@ fim_status fim_flush_stdout(void) {
     return fflush(stdout) == 0 && !ferror(stdout) ? FIM_OK : FIM_ERR_IO;
 }
 
+fim_status fim_print_bytes(fim_status status, char *text, size_t size) {
+    if (status == FIM_OK) {
+        (void)fwrite(text, 1, size, stdout); /* the flush finds errors */
+        status = fim_flush_stdout();
+    }
+    free(text);
+    return status;
+}
+
+fim_status fim_print_exactly(const char *data, size_t size) {
+    fim_status status = fim_fs_set_binary_stdout();
+    if (status == FIM_OK && size > 0) {
+        (void)fwrite(data, 1, size, stdout); /* the flush finds errors */
+    }
+    return status == FIM_OK ? fim_flush_stdout() : status;
+}
+
+const char *fim_operand_error_name(fim_status error) {
+    switch (error) {
+    case FIM_ERR_IS_DIRECTORY:
+        return "IS_DIRECTORY";
+    case FIM_ERR_IS_SYMLINK:
+        return "IS_SYMLINK";
+    case FIM_ERR_SPECIAL_FILE:
+        return "SPECIAL_FILE";
+    case FIM_ERR_OFFLINE:
+        return "CLOUD_PLACEHOLDER";
+    case FIM_ERR_PSEUDO_FS:
+        return "PSEUDO_FILESYSTEM";
+    default:
+        return fim_error_name(error);
+    }
+}
+
 void fim_print_message(const char *name, const char *message) {
+    fim_progress_clear();
     char *escaped = NULL;
     if (name != NULL && fim_escape_name(name, &escaped) == FIM_OK) {
         (void)fprintf(stderr, "fim: %s: %s\n", escaped, message);

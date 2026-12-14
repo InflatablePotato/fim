@@ -108,6 +108,9 @@ fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry);
 
 void fim_entry_free(fim_entry *entry);
 
+/* On success the caller calls fim_entry_free. */
+fim_status fim_entry_copy(const fim_entry *entry, fim_entry *copy);
+
 /* Frees everything the baseline owns, but not the structure. Accepts a zeroed one. */
 void fim_baseline_free(fim_baseline *baseline);
 

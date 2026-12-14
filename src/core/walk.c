@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/interrupt.h"
+#include "core/progress.h"
 
 typedef struct directory directory;
 
@@ -266,6 +267,7 @@ static fim_status visit(walker *w, directory *dir, const step *current) {
     if (entry.status == FIM_OK) {
         entry.node = contents != NULL ? &contents->node : &node;
     }
+    fim_progress_add(entry.type == FIM_TYPE_DIRECTORY ? 0 : 1, 0);
     status = w->visitor(w->context, &entry);
 
     if (contents != NULL) {

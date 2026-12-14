@@ -1,4 +1,4 @@
-foreach(name args baseline compare digest exclude hash_file output path)
+foreach(name args baseline checksum_file compare digest exclude hash_file output path similar status terminal)
   add_executable(test_${name} unit/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE fim_core)
   if(MSVC)
@@ -9,20 +9,22 @@ foreach(name args baseline compare digest exclude hash_file output path)
 endforeach()
 
 # Every fuzz target also runs once on its corpus as an ordinary test, on every platform.
-file(GLOB baseline_corpus CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/baseline/*")
-add_executable(replay_baseline fuzz/fuzz_baseline.c fuzz/replay.c)
-target_link_libraries(replay_baseline PRIVATE fim_core)
-if(MSVC)
-  target_compile_definitions(replay_baseline PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME fuzz.replay_baseline COMMAND replay_baseline ${baseline_corpus})
-set_tests_properties(fuzz.replay_baseline PROPERTIES TIMEOUT 60)
+foreach(name baseline checksums reports)
+  file(GLOB corpus CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/${name}/*")
+  add_executable(replay_${name} fuzz/fuzz_${name}.c fuzz/replay.c)
+  target_link_libraries(replay_${name} PRIVATE fim_core)
+  if(MSVC)
+    target_compile_definitions(replay_${name} PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  add_test(NAME fuzz.replay_${name} COMMAND replay_${name} ${corpus})
+  set_tests_properties(fuzz.replay_${name} PROPERTIES TIMEOUT 60)
 
-if(FIM_FUZZ)
-  add_executable(fuzz_baseline fuzz/fuzz_baseline.c)
-  target_link_libraries(fuzz_baseline PRIVATE fim_core)
-  target_link_options(fuzz_baseline PRIVATE -fsanitize=fuzzer)
-endif()
+  if(FIM_FUZZ)
+    add_executable(fuzz_${name} fuzz/fuzz_${name}.c)
+    target_link_libraries(fuzz_${name} PRIVATE fim_core)
+    target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)
+  endif()
+endforeach()
 
 # Lets the integration tests change a tree at exact points of a walk.
 add_executable(walk_probe unit/walk_probe.c)
@@ -32,7 +34,8 @@ target_link_libraries(walk_probe PRIVATE fim_core)
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(cli_tests "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cli.py")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${cli_tests}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/baseline_cases.py")
+  "${cli_tests}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/baseline_cases.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/report_cases.py")
 
 # Register each case separately, so that CTest reports every skipped case by name.
 execute_process(

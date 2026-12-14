@@ -38,6 +38,12 @@ fim_status fim_exclude_new(const char *const *patterns, size_t count, bool ignor
  */
 bool fim_exclude_matches(const fim_exclude *exclude, const char *path, bool is_directory);
 
+/*
+ * Tells whether the path or a directory above it is excluded, so that a walk would not get there.
+ * path is changed for a moment. exclude may be NULL.
+ */
+bool fim_exclude_matches_below(const fim_exclude *exclude, char *path, bool is_directory);
+
 /* Accepts NULL. */
 void fim_exclude_free(fim_exclude *exclude);
 

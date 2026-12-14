@@ -116,8 +116,29 @@ jobs:
           "$fim" info sample/baseline.fim
           sudo umount sample/version
 
+      # To try by hand. It needs its DLLs; the static build of spec section 14 comes in Milestone 6.
+      - name: Build the release version (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cmake --preset release -DBUILD_TESTING=OFF
+          cmake --build --preset release
+          mkdir package
+          cp build/release/Release/{fim.exe,libcrypto-3-x64.dll} package/
+          cp "$(cygpath -S)/vcruntime140.dll" package/
+          package/fim.exe --version
+          package/fim.exe algorithms
+          package/fim.exe hash README.md
+      - name: Upload the release version (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fim-windows-x64
+          path: package
+          if-no-files-found: error
+          retention-days: 14
+
   fuzz:
-    name: Fuzz the baseline parser
+    name: Fuzz the parsers
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -126,12 +147,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev
       - name: Build
         run: cmake --preset fuzz && cmake --build --preset fuzz
-      - name: Fuzz for two minutes
+      - name: Fuzz each for two minutes
         run: |
-          mkdir -p findings corpus
-          build/fuzz/tests/fuzz_baseline -max_total_time=120 -timeout=10 -max_len=65536 \
-            -dict=tests/fuzz/baseline.dict -artifact_prefix=findings/ -print_final_stats=1 \
-            corpus tests/fuzz/corpus/baseline
+          mkdir -p findings
+          for name in baseline checksums reports; do
+            mkdir -p "corpus/$name"
+            "build/fuzz/tests/fuzz_$name" -max_total_time=120 -timeout=10 -max_len=65536 \
+              -dict="tests/fuzz/$name.dict" -artifact_prefix="findings/$name-" \
+              -print_final_stats=1 "corpus/$name" "tests/fuzz/corpus/$name"
+          done
       - name: Keep the input that failed
         if: failure()
         uses: actions/upload-artifact@v7

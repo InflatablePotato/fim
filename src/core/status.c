@@ -72,6 +72,13 @@ int fim_status_exit_code(fim_status status) {
     }
 }
 
+int fim_exit_code_worst(int a, int b) {
+    if (a == FIM_EXIT_USAGE || b == FIM_EXIT_USAGE) {
+        return FIM_EXIT_USAGE;
+    }
+    return a > b ? a : b;
+}
+
 bool fim_status_is_skip(fim_status status) {
     return status == FIM_ERR_OFFLINE || status == FIM_ERR_PSEUDO_FS;
 }

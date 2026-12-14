@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "core/status.h"
 
@@ -152,10 +153,13 @@ void fim_fs_list_free(fim_dir_list *list);
  *
  * If path names an existing file in another spelling, such as "A" for "a" where case does not
  * matter, the file keeps the name that it has.
+ *
+ * On POSIX only the owner can ever read the file. On Windows it inherits the permissions of the
+ * directory, unless owner_only is set.
  */
 typedef struct fim_output fim_output;
 
-fim_status fim_output_open(const char *path, bool replace, fim_output **output);
+fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output);
 
 /* The open directory that will contain the file. */
 const fim_node *fim_output_directory(const fim_output *output);
@@ -166,8 +170,7 @@ fim_status fim_output_name(const fim_output *output, char **name);
 /*
  * Writes data to a temporary file, flushes it to the disk and gives it its name. If that fails, a
  * file that already had the name is unchanged and nothing is left behind. Returns FIM_ERR_EXISTS if
- * such a file has appeared since fim_output_open and replace was not set. Only the owner can read
- * the file on POSIX; on Windows it inherits the permissions of the directory.
+ * such a file has appeared since fim_output_open and replace was not set.
  */
 fim_status fim_output_commit(fim_output *output, const void *data, size_t size);
 
@@ -188,5 +191,14 @@ fim_status fim_fs_host_name(char **name);
  */
 fim_status fim_fs_init(int *argc, char ***argv);
 void fim_fs_args_free(int argc, char **argv);
+
+/* Tells whether a standard stream is a terminal that can show colours, and makes it do so. */
+bool fim_fs_is_terminal(FILE *stream);
+
+/* Tells whether an environment variable is set and not empty. */
+bool fim_fs_has_environment(const char *name);
+
+/* Stops Windows from changing line ends on standard output, before anything is written to it. */
+fim_status fim_fs_set_binary_stdout(void);
 
 #endif

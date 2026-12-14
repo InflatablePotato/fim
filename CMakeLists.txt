@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(fim VERSION 0.3.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
+project(fim VERSION 0.4.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
 
 option(FIM_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (on MSVC only the first)" OFF)
 option(FIM_FUZZ "Build the fuzz targets with libFuzzer (needs Clang)" OFF)
@@ -56,31 +56,51 @@ target_compile_definitions(yyjson PUBLIC
 )
 target_link_libraries(yyjson PRIVATE fim_sanitizers)
 
+add_library(utf8proc STATIC third_party/utf8proc/utf8proc.c)
+target_include_directories(utf8proc SYSTEM PUBLIC third_party/utf8proc)
+target_compile_definitions(utf8proc PUBLIC UTF8PROC_STATIC)
+target_link_libraries(utf8proc PRIVATE fim_sanitizers)
+
 # Everything except main.c, so the unit tests can link against it.
 add_library(fim_core STATIC
   src/baseline/baseline.c
   src/baseline/compare.c
+  src/baseline/findings.c
+  src/baseline/json.c
   src/baseline/read.c
   src/baseline/record.c
   src/baseline/write.c
   src/cli/args.c
   src/cli/baseline_file.c
+  src/cli/cmd_diff.c
+  src/cli/cmd_export.c
   src/cli/cmd_hash.c
   src/cli/cmd_info.c
   src/cli/cmd_init.c
   src/cli/cmd_scan.c
+  src/cli/cmd_verify.c
   src/cli/commands.c
   src/cli/output.c
+  src/cli/report_file.c
+  src/cli/terminal.c
   src/core/clock.c
   src/core/exclude.c
   src/core/hash_file.c
   src/core/interrupt.c
   src/core/path.c
+  src/core/progress.c
+  src/core/similar.c
   src/core/status.c
   src/core/walk.c
   src/crypto/base64.c
   src/crypto/digest.c
   src/crypto/random.c
+  src/reporting/buffer.c
+  src/reporting/csv.c
+  src/reporting/report.c
+  src/reporting/report_read.c
+  src/reporting/text.c
+  src/verification/checksum_file.c
 )
 if(WIN32)
   target_sources(fim_core PRIVATE src/fs/fs_win32.c)
@@ -89,7 +109,7 @@ else()
   target_sources(fim_core PRIVATE src/fs/fs_posix.c)
 endif()
 target_include_directories(fim_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto yyjson)
+target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto utf8proc yyjson)
 
 add_executable(fim src/main.c)
 target_link_libraries(fim PRIVATE fim_core)

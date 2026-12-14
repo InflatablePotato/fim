@@ -1,0 +1,134 @@
+{
+  "format": "fim-report",
+  "version": 1,
+  "fim_version": "0.3.0",
+  "command": "scan",
+  "started": "2026-12-14T04:28:24Z",
+  "finished": "2026-12-14T04:28:24Z",
+  "host": "host",
+  "platform": "linux",
+  "target": "/srv/root",
+  "baseline": {
+    "file": "old.fim",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "created": "2026-12-14T04:28:24Z",
+    "signature": "not_checked",
+    "platform": "linux",
+    "root": "/srv/root",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [],
+      "exclude_icase": false,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": [
+        "security.capability"
+      ]
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 0,
+      "pseudo_filesystem": 0
+    }
+  },
+  "scan_exclude": [
+    {
+      "pattern": "*.tmp",
+      "hits": 1
+    }
+  ],
+  "scan_exclude_icase": false,
+  "scan_xattr_names": [
+    "security.capability"
+  ],
+  "includes_unchanged": true,
+  "counts": {
+    "unchanged": 1,
+    "modified": 2,
+    "metadata": 1,
+    "renamed": 2,
+    "created": 2,
+    "deleted": 2,
+    "changing": 0,
+    "errors": 1,
+    "skipped": 1,
+    "excluded": 0
+  },
+  "conditions": {
+    "differences": true,
+    "incomplete": true,
+    "options_differ": [],
+    "entries_with_streams": 0
+  },
+  "warnings": [],
+  "exit_code": 3,
+  "entries": [
+    {
+      "result": "deleted",
+      "path": "README"
+    },
+    {
+      "result": "skipped",
+      "path": "a.tmp",
+      "reason": "excluded_by_scan"
+    },
+    {
+      "result": "deleted",
+      "path": "deleted"
+    },
+    {
+      "result": "error",
+      "path": "denied",
+      "error": "EACCES"
+    },
+    {
+      "result": "ok",
+      "path": "dir"
+    },
+    {
+      "result": "modified",
+      "path": "modified",
+      "fields": [
+        "content"
+      ]
+    },
+    {
+      "result": "new",
+      "path": "new"
+    },
+    {
+      "result": "new",
+      "path": "readme"
+    },
+    {
+      "result": "renamed",
+      "old_path": "old",
+      "new_path": "renamed",
+      "inferred": true
+    },
+    {
+      "result": "modified",
+      "path": "replaced",
+      "old_type": "regular",
+      "new_type": "directory"
+    },
+    {
+      "result": "metadata",
+      "path": "touched",
+      "fields": [
+        "mtime"
+      ]
+    },
+    {
+      "result": "renamed",
+      "old_path_b64": "YmFk/w==",
+      "old_path_display": "bad�",
+      "new_path_b64": "d29yc2X+",
+      "new_path_display": "worse�",
+      "inferred": true
+    }
+  ]
+}

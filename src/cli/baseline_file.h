@@ -12,13 +12,15 @@
  */
 int fim_load_baseline(const char *path, fim_baseline *baseline);
 
+/* Prints why a file could not be parsed. kind is the word for what it should be. */
+void fim_print_parse_error(const char *path, const char *kind, fim_status status,
+                           const fim_baseline_error *error);
+
+/* Reads a whole regular file, and no link. The caller frees *data. */
+fim_status fim_read_file(const char *path, char **data, size_t *size);
+
 /* Opens a directory named by the user and finds its absolute path, which the caller frees. */
 fim_status fim_open_root(const char *path, const fim_open_options *options, fim_node *root,
                          char **absolute);
-
-/* Each prints one or more lines of a summary. Output errors are left to the flush. */
-fim_status fim_print_field(const char *label, const char *text);
-fim_status fim_print_options(const fim_baseline_options *options);
-void fim_print_no_digest(const fim_baseline_counts *counts);
 
 #endif

@@ -15,6 +15,7 @@ typedef struct {
 static const algorithm_info algorithms[FIM_ALG_COUNT] = {
     [FIM_ALG_SHA256] = {"sha256", "SHA-256", "SHA2-256", 32},
     [FIM_ALG_SHA512] = {"sha512", "SHA-512", "SHA2-512", 64},
+    [FIM_ALG_SHA3_256] = {"sha3-256", "SHA3-256", "SHA3-256", 32},
 };
 
 struct fim_digest {

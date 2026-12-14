@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "core/interrupt.h"
+#include "core/progress.h"
 
 static fim_status hash_stream(fim_node *node, fim_digest *digest, unsigned char *buffer,
                               uint64_t *total) {
@@ -17,6 +18,7 @@ static fim_status hash_stream(fim_node *node, fim_digest *digest, unsigned char 
             return status;
         }
         *total += count;
+        fim_progress_add(0, count);
         status = fim_digest_update(digest, buffer, count);
         if (status != FIM_OK) {
             return status;

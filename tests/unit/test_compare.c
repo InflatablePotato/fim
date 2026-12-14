@@ -3,6 +3,7 @@
  * are made up, so that this also covers on every platform what only one of them can have on disk.
  */
 #include "baseline/compare.h"
+#include "reporting/text.h"
 #include "test.h"
 
 #include <stdio.h>
@@ -29,8 +30,9 @@ static char hash_b[] = "sha256:b";
     { .type = FIM_TYPE_REGULAR, .status = FIM_ENTRY_SKIPPED, .reason = (why) }
 
 static char output[4096];
-static size_t output_length;
+static char similar[1024];
 static bool content_was_read;
+static fim_platform baseline_platform;
 static fim_platform scanned_platform;
 static const char *patterns[4];
 static size_t pattern_count;
@@ -41,16 +43,26 @@ static size_t scan_name_count;
 static uint64_t pattern_hits[4];
 static fim_compare_totals totals;
 
-static fim_status handle_result(void *context, fim_result result, const char *path,
-                                const char *detail) {
-    static const char *const names[FIM_RESULT_COUNT] = {"OK",  "MOD", "META", "NEW",
+/* Writes the findings to output, with the text that users see. */
+static void describe(const fim_findings *findings) {
+    static const char *const names[FIM_RESULT_COUNT] = {"OK",  "MOD", "META", "REN", "NEW",
                                                         "DEL", "CHG", "ERR",  "SKIP"};
-    (void)context;
-    int added =
-        snprintf(output + output_length, sizeof output - output_length, "%s %s%s%s\n",
-                 names[result], path, detail == NULL ? "" : ": ", detail == NULL ? "" : detail);
-    output_length += added > 0 ? (size_t)added : 0;
-    return FIM_OK;
+    fim_buffer text = {0};
+    for (size_t i = 0; i < findings->count; i++) {
+        const fim_finding *finding = &findings->items[i];
+        fim_buffer detail = {0};
+        fim_text_detail(&detail, finding);
+        fim_buffer_format(&text, "%s ", names[finding->result]);
+        if (finding->old_path != NULL) {
+            fim_buffer_format(&text, "%s -> ", finding->old_path);
+        }
+        fim_buffer_format(&text, "%s%s%s\n", finding->path, detail.size > 0 ? ": " : "",
+                          detail.size > 0 ? detail.data : "");
+        fim_buffer_free(&detail);
+    }
+    CHECK(text.status == FIM_OK && text.size < sizeof output);
+    (void)snprintf(output, sizeof output, "%s", text.size > 0 ? text.data : "");
+    fim_buffer_free(&text);
 }
 
 static char *copy(const char *text) {
@@ -92,7 +104,7 @@ static fim_status record(void *context, bool read_content, fim_entry *entry) {
 }
 
 static void compare(const object *old, size_t old_count, object *now, size_t now_count) {
-    fim_baseline baseline = {.platform = FIM_PLATFORM_LINUX};
+    fim_baseline baseline = {.platform = baseline_platform};
     if (baseline_name_count > 0) {
         baseline.options.xattr_names = calloc(baseline_name_count, sizeof(char *));
         if (baseline.options.xattr_names == NULL) {
@@ -106,16 +118,13 @@ static void compare(const object *old, size_t old_count, object *now, size_t now
         fim_entry entry = copy_entry(&old[i]);
         CHECK(fim_baseline_append(&baseline, &entry) == FIM_OK);
     }
-    output[0] = '\0';
-    output_length = 0;
     content_was_read = false;
     fim_compare_options options = {.baseline = &baseline,
                                    .platform = scanned_platform,
                                    .xattr_names = scan_names,
                                    .xattr_name_count = scan_name_count,
                                    .patterns = patterns,
-                                   .pattern_count = pattern_count,
-                                   .handler = handle_result};
+                                   .pattern_count = pattern_count};
     fim_comparison *comparison;
     CHECK(fim_compare_new(&options, &comparison) == FIM_OK);
     for (size_t i = 0; i < now_count; i++) {
@@ -123,12 +132,23 @@ static void compare(const object *old, size_t old_count, object *now, size_t now
                                    .type = now[i].entry.type,
                                    .excluded = now[i].excluded,
                                    .limit = now[i].limit,
+                                   .has_size = now[i].entry.has_size,
+                                   .size = now[i].entry.size,
                                    .record = record,
                                    .context = &now[i]};
         CHECK(fim_compare_next(comparison, &next) == FIM_OK);
     }
     CHECK(fim_compare_finish(comparison) == FIM_OK);
     totals = *fim_compare_get_totals(comparison);
+    describe(fim_compare_findings(comparison));
+    similar[0] = '\0';
+    size_t similar_count;
+    const fim_similar_pair *pairs = fim_compare_similar(comparison, &similar_count);
+    for (size_t i = 0; i < similar_count; i++) {
+        size_t length = strlen(similar);
+        (void)snprintf(similar + length, sizeof similar - length, "%s~%s %d\n", pairs[i].old_path,
+                       pairs[i].new_path, (int)pairs[i].similarity);
+    }
     for (size_t i = 0; i < pattern_count; i++) {
         pattern_hits[i] = fim_compare_pattern_hits(comparison, i);
     }
@@ -499,8 +519,116 @@ static void test_scan_exclusions(void) {
     pattern_count = 0;
 }
 
+#define SIZED(hash_text, bytes)                                                                    \
+    { .type = FIM_TYPE_REGULAR, .hash = (hash_text), .has_size = true, .size = (bytes) }
+
+static void test_renames(void) {
+    const object a = {.path = "a", .entry = SIZED(hash_a, 5)};
+    const object b = {.path = "b", .entry = SIZED(hash_a, 5)};
+    object y = {.path = "y", .entry = SIZED(hash_a, 5)};
+    object z = {.path = "z", .entry = SIZED(hash_a, 5)};
+    object before_a = {.path = "A0", .entry = SIZED(hash_a, 5)};
+
+    compare(&a, 1, &y, 1);
+    CHECK_STR(output, "REN a -> y\n");
+    CHECK(exit_code() == 1 && totals.results[FIM_RESULT_RENAMED] == 1);
+    CHECK(totals.results[FIM_RESULT_NEW] == 0 && totals.results[FIM_RESULT_DELETED] == 0);
+    compare(&a, 1, &before_a, 1); /* the new path can come first */
+    CHECK_STR(output, "REN a -> A0\n");
+
+    object changed = y;
+    changed.entry.has_mode = true;
+    changed.entry.mode = 04755;
+    object with_mode = a;
+    with_mode.entry.has_mode = true;
+    with_mode.entry.mode = 0755;
+    compare(&with_mode, 1, &changed, 1);
+    CHECK_STR(output, "REN a -> y: mode\n");
+
+    /* Not unique on one side or the other. */
+    const object two[] = {a, b};
+    object two_new[] = {y, z};
+    compare(two, 2, &y, 1);
+    CHECK_STR(output, "DEL a\nDEL b\nNEW y\n");
+    compare(&a, 1, two_new, 2);
+    CHECK_STR(output, "DEL a\nNEW y\nNEW z\n");
+    /* A copy that is still there says nothing about which file was renamed. */
+    object kept[] = {b, y};
+    compare(two, 2, kept, 2);
+    CHECK_STR(output, "REN a -> y\n");
+
+    const object two_files[] = {a, {.path = "b", .entry = SIZED(hash_b, 5)}};
+    object two_renamed[] = {{.path = "y", .entry = SIZED(hash_b, 5)}, z};
+    compare(two_files, 2, two_renamed, 2);
+    CHECK_STR(output, "REN b -> y\nREN a -> z\n");
+
+    /* Empty files, another size (so not read), other content of the same size. */
+    const object empty = {.path = "a", .entry = SIZED(hash_a, 0)};
+    object new_empty = {.path = "y", .entry = SIZED(hash_a, 0)};
+    compare(&empty, 1, &new_empty, 1);
+    CHECK_STR(output, "DEL a\nNEW y\n");
+    CHECK(!content_was_read);
+    object longer = {.path = "y", .entry = SIZED(hash_a, 6)};
+    compare(&a, 1, &longer, 1);
+    CHECK_STR(output, "DEL a\nNEW y\n");
+    CHECK(!content_was_read);
+    object other = {.path = "y", .entry = SIZED(hash_b, 5)};
+    compare(&a, 1, &other, 1);
+    CHECK_STR(output, "DEL a\nNEW y\n");
+    CHECK(content_was_read);
+
+    /* A new file that cannot be hashed. It has no baseline digest that would stay unchecked. */
+    object changing = {.path = "y", .entry = FAILED(FIM_TYPE_REGULAR, FIM_ERR_CHANGED)};
+    changing.entry.has_size = true;
+    changing.entry.size = 5;
+    compare(&a, 1, &changing, 1);
+    CHECK_STR(output, "DEL a\nNEW y\n");
+    CHECK(exit_code() == 1);
+    changing.entry.error = FIM_ERR_IO;
+    compare(&a, 1, &changing, 1);
+    CHECK_STR(output, "DEL a\nERR y: not in the baseline; I/O error\n");
+    CHECK(exit_code() == 3);
+
+    /* No digest in the baseline, so nothing to compare with. */
+    object denied = {.path = "a", .entry = FAILED(FIM_TYPE_REGULAR, FIM_ERR_PERMISSION)};
+    compare(&denied, 1, &y, 1);
+    CHECK_STR(output, "DEL a: error in the baseline: permission denied\nNEW y\n");
+    /* A rename does not hide that something else was not checked. */
+    const object with_error[] = {a, {.path = "b", .entry = SIZED(hash_b, 5)}};
+    object error_now[] = {{.path = "b", .entry = FAILED(FIM_TYPE_REGULAR, FIM_ERR_PERMISSION)}, y};
+    compare(with_error, 2, error_now, 2);
+    CHECK_STR(output, "ERR b: permission denied\nREN a -> y\n");
+    CHECK(exit_code() == 3 && totals.differences);
+}
+
+static void test_similar_names(void) {
+    const object old[] = {{.path = "README", .entry = SIZED(hash_a, 5)},
+                          {.path = "gone", .entry = SIZED(hash_b, 5)}};
+    object now[] = {{.path = "moved", .entry = SIZED(hash_b, 5)},
+                    {.path = "readme", .entry = SIZED(hash_a, 5)}};
+    const char *unmerged = "DEL README\nREN gone -> moved\nNEW readme\n";
+    /* Never a rename, but a warning only where the filesystem can have caused it. */
+    compare(old, 2, now, 2);
+    CHECK_STR(output, unmerged);
+    CHECK_STR(similar, "");
+    baseline_platform = FIM_PLATFORM_MACOS;
+    compare(old, 2, now, 2);
+    CHECK_STR(output, unmerged);
+    CHECK_STR(similar, "README~readme 1\n");
+    scanned_platform = FIM_PLATFORM_MACOS;
+    compare(old, 2, now, 2);
+    CHECK_STR(similar, "README~readme 1\n");
+
+    const object several[] = {{.path = "A/x"}, {.path = "caf\xC3\xA9"}, {.path = "\xFF"}};
+    object several_now[] = {
+        {.path = "a/X"}, {.path = "a/x"}, {.path = "cafe\xCC\x81"}, {.path = "\xFE"}};
+    compare(several, 3, several_now, 4);
+    CHECK_STR(similar, "A/x~a/X 1\nA/x~a/x 1\ncaf\xC3\xA9~cafe\xCC\x81 2\n");
+    baseline_platform = scanned_platform = FIM_PLATFORM_LINUX;
+}
+
 int main(void) {
-    scanned_platform = FIM_PLATFORM_LINUX;
+    baseline_platform = scanned_platform = FIM_PLATFORM_LINUX;
     test_table();
     test_metadata();
     test_error_metadata();
@@ -510,5 +638,7 @@ int main(void) {
     test_order();
     test_baseline_exclusions();
     test_scan_exclusions();
+    test_renames();
+    test_similar_names();
     return TEST_RESULT();
 }

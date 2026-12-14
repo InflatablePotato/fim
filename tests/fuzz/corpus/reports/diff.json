@@ -1,0 +1,163 @@
+{
+  "format": "fim-report",
+  "version": 1,
+  "fim_version": "0.3.0",
+  "command": "diff",
+  "started": "2026-12-14T04:28:24Z",
+  "finished": "2026-12-14T04:28:24Z",
+  "host": "host",
+  "platform": "linux",
+  "baseline": {
+    "file": "old.fim",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "created": "2026-12-14T04:28:24Z",
+    "signature": "not_checked",
+    "platform": "linux",
+    "root": "/srv/root",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [],
+      "exclude_icase": false,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": [
+        "security.capability"
+      ]
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 0,
+      "pseudo_filesystem": 0
+    }
+  },
+  "new_baseline": {
+    "file": "new.fim",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "created": "2026-12-14T04:28:24Z",
+    "signature": "not_checked",
+    "platform": "linux",
+    "root": "/srv/root",
+    "algorithm": "sha512",
+    "options": {
+      "exclude": [
+        "x"
+      ],
+      "exclude_files": [],
+      "exclude_icase": false,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": 2,
+      "xattr_names": [
+        "security.capability"
+      ]
+    },
+    "no_digest": {
+      "error": 1,
+      "cloud_placeholder": 0,
+      "pseudo_filesystem": 0
+    }
+  },
+  "includes_unchanged": true,
+  "counts": {
+    "unchanged": 1,
+    "modified": 1,
+    "metadata": 2,
+    "renamed": 0,
+    "created": 5,
+    "deleted": 4,
+    "changing": 0,
+    "errors": 1,
+    "skipped": 0,
+    "excluded": 0
+  },
+  "conditions": {
+    "differences": true,
+    "incomplete": true,
+    "options_differ": [
+      "algorithm",
+      "exclude",
+      "max_depth"
+    ],
+    "entries_with_streams": 0
+  },
+  "warnings": [
+    {
+      "kind": "different_algorithms"
+    }
+  ],
+  "exit_code": 3,
+  "entries": [
+    {
+      "result": "deleted",
+      "path": "README"
+    },
+    {
+      "result": "new",
+      "path": "a.tmp"
+    },
+    {
+      "result": "deleted",
+      "path_b64": "YmFk/w==",
+      "path_display": "bad�"
+    },
+    {
+      "result": "deleted",
+      "path": "deleted"
+    },
+    {
+      "result": "error",
+      "path": "denied",
+      "error": "EACCES"
+    },
+    {
+      "result": "ok",
+      "path": "dir"
+    },
+    {
+      "result": "metadata",
+      "path": "modified",
+      "fields": [
+        "size",
+        "mtime"
+      ]
+    },
+    {
+      "result": "new",
+      "path": "new"
+    },
+    {
+      "result": "deleted",
+      "path": "old"
+    },
+    {
+      "result": "new",
+      "path": "readme"
+    },
+    {
+      "result": "new",
+      "path": "renamed"
+    },
+    {
+      "result": "modified",
+      "path": "replaced",
+      "old_type": "regular",
+      "new_type": "directory"
+    },
+    {
+      "result": "metadata",
+      "path": "touched",
+      "fields": [
+        "mtime"
+      ]
+    },
+    {
+      "result": "new",
+      "path_b64": "d29yc2X+",
+      "path_display": "worse�"
+    }
+  ]
+}

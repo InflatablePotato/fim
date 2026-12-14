@@ -172,7 +172,8 @@ class BaselineCases:
             1,
         )
         dot = " \N{MIDDLE DOT} "
-        counts = ["Unchanged 4", "Modified 2", "Metadata 1", "Created 1", "Deleted 2"]
+        counts = ["Unchanged 4", "Modified 2", "Metadata 1", "Renamed 0"]
+        counts += ["Created 1", "Deleted 2"]
         counts += ["Errors 0", "Changing 0", "Skipped 0"]
         self.assertIn("\n" + dot.join(counts) + "\n", stdout)
 
@@ -209,6 +210,16 @@ class BaselineCases:
         code, stdout, stderr = self.run_fim("scan", "-b", "base.fim", "-a", "sha256")
         self.assertEqual(stderr, "fim: base.fim: the baseline uses another algorithm\n")
         self.assertEqual((code, stdout), (2, ""))
+
+    def test_sha3_256(self):
+        self.make_tree()
+        self.init("-a", "sha3-256")
+        self.assertEqual(self.load()["algorithm"], "sha3-256")
+        digest = hashlib.sha3_256(b"x").hexdigest()
+        self.assertEqual(self.entries()["dir-x"]["hash"], "sha3-256:" + digest)
+        self.scan([], 0)
+        self.rewrite_file("root/dir-x", b"y")
+        self.scan(["[MOD]  dir-x"], 1)
 
     # Options recorded in the baseline
 

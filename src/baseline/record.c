@@ -3,6 +3,7 @@
 #include <stdlib.h>
 
 #include "core/hash_file.h"
+#include "core/path.h"
 #include "crypto/base64.h"
 
 static bool is_fatal(fim_status status) {
@@ -131,4 +132,21 @@ fim_status fim_record_object(const fim_walk_entry *object, const fim_open_option
     }
     status = is_known ? set_metadata(metadata, entry) : FIM_OK;
     return status == FIM_OK ? fim_copy_text(object->path, &entry->path) : status;
+}
+
+fim_status fim_copy_host_name(char **host) {
+    char *name;
+    fim_status status = fim_fs_host_name(&name);
+    if (status != FIM_OK) {
+        return status;
+    }
+    /* It is only shown to people, so bytes that are not valid text can be replaced. */
+    fim_path_text text;
+    status = fim_path_encode(name[0] == '\0' ? "unknown" : name, false, &text);
+    free(name);
+    if (status == FIM_OK) {
+        status = fim_copy_text(text.path != NULL ? text.path : text.path_display, host);
+        fim_path_text_free(&text);
+    }
+    return status;
 }

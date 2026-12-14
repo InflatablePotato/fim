@@ -9,10 +9,14 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Deduplicated files | Windows | They must be reported as errors. CI has none. |
 | Downloading a cloud placeholder | Windows | `--include-offline` must download and hash it. `test_cloud_placeholder` has no provider to deliver the content, so it checks only that FIM tries. |
 | `FILE_ATTRIBUTE_RECALL_ON_OPEN` | Windows | Programs cannot set it on a test file. The other two attributes are tested. If a followed link leads to such a file, FIM cannot recognise it. |
-| Names that are not valid Unicode | macOS | The filesystem does not allow them. |
+| Names that are not valid Unicode | macOS | The filesystem does not allow them. `unit.path` and `test_same_display_in_edited_report` check their encoding. |
 | Pseudo-filesystems | Linux | `test_pseudo_filesystems` checks one file on each that is mounted, readable and not empty, and prints which. Ordinary users cannot read debugfs, tracefs and bpf, so CI also runs it as root. pstore and configfs are usually empty. |
 | Failed write of a baseline | Windows | `test_failed_write_keeps_old_baseline` limits the size of files, which Windows cannot do. |
 | Filesystems that cannot rename without replacing | Linux, macOS | FIM then uses a hard link, or fails if there are none. The tests run only on filesystems that can. |
 | Placeholders and pseudo-files in a baseline | macOS | The system has neither. `unit.compare` checks every combination with made-up entries. |
-| Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_baseline` runs the stored inputs on every platform. |
+| Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_*` run the stored inputs on every platform. |
+| Release build | Windows | CI runs the tests with the debug build. The release build that it uploads gets only a smoke test. |
+| Progress and colours | Windows | Python cannot create a console there, so `test_progress` and `test_color` run only on Linux and macOS. `test_no_escapes_in_pipe` runs everywhere. |
+| Names that differ only in case or normalisation | Linux, Windows | Warnings need a baseline from another system. The tests change the platform in a baseline; only macOS tests one of its own. |
+| Output of `sha256sum` | macOS, Windows | `test_verify_output_of_sha256sum` runs only on Linux. `unit.checksum_file` checks the same formats everywhere. |
 | Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |

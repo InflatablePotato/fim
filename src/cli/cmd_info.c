@@ -1,46 +1,36 @@
-#include <inttypes.h>
-#include <stdio.h>
-
+#include "baseline/json.h"
 #include "cli/baseline_file.h"
 #include "cli/commands.h"
 #include "cli/output.h"
+#include "reporting/report_json.h"
+#include "reporting/text.h"
 
-static fim_status print_baseline(const char *path, const fim_baseline *baseline) {
-    const struct {
-        const char *label;
-        const char *text;
-    } fields[] = {{"Baseline:", path},
-                  {"ID:", baseline->id},
-                  {"Created:", baseline->created},
-                  {"Signature:", "not checked"}, /* signatures arrive in Milestone 5 */
-                  {"FIM version:", baseline->fim_version},
-                  {"Host:", baseline->host},
-                  {"Platform:", fim_platform_name(baseline->platform)},
-                  {"Root:", baseline->root},
-                  {"Algorithm:", fim_algorithm_label(baseline->algorithm)}};
-    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++) {
-        fim_status status = fim_print_field(fields[i].label, fields[i].text);
-        if (status != FIM_OK) {
-            return status;
-        }
+static fim_status print_json(const char *file, const fim_baseline *baseline) {
+    fim_json_writer w;
+    yyjson_mut_val *root;
+    yyjson_mut_val *object = NULL;
+    fim_status status = fim_json_start(&w, "fim-info", &root);
+    char *copy = NULL;
+    if (status == FIM_OK) {
+        status = fim_copy_text(file, &copy);
     }
-    fim_status status = fim_print_options(&baseline->options);
-    if (status != FIM_OK) {
-        return status;
+    if (status == FIM_OK) {
+        const fim_report_source source = {.file = copy, .baseline = baseline};
+        status = fim_report_add_source(&w, root, "baseline", &source, &object);
     }
-    const fim_baseline_counts *counts = &baseline->counts;
-    (void)printf("%-13s%s\n", "Complete:", counts->errors == 0 ? "yes" : "no (PARTIAL baseline)");
-    (void)printf("%-13s%zu", "Entries:", baseline->entry_count);
-    const char *separator = " (";
-    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
-        if (counts->types[i] > 0) {
-            (void)printf("%s%s %" PRIu64, separator, fim_count_type_names[i], counts->types[i]);
-            separator = ", ";
-        }
+    if (status == FIM_OK) {
+        fim_json_check(&w,
+                       yyjson_mut_obj_add_str(w.doc, object, "fim_version", baseline->fim_version));
+        fim_json_check(&w, yyjson_mut_obj_add_str(w.doc, object, "host", baseline->host));
+        fim_json_check(&w, yyjson_mut_obj_add_bool(w.doc, object, "scan_complete",
+                                                   baseline->counts.errors == 0));
+        fim_json_add_counts(&w, object, &baseline->counts);
     }
-    (void)puts(separator[0] == ',' ? ")" : "");
-    fim_print_no_digest(counts);
-    return fim_flush_stdout();
+    char *text;
+    size_t size;
+    status = fim_json_finish(&w, status, &text, &size);
+    free(copy);
+    return fim_print_bytes(status, text, size);
 }
 
 int fim_run_info(const fim_args *args) {
@@ -49,7 +39,14 @@ int fim_run_info(const fim_args *args) {
     if (exit_code != FIM_EXIT_OK) {
         return exit_code;
     }
-    fim_status status = print_baseline(args->baseline, &baseline);
+    fim_status status;
+    if (args->format == FIM_FORMAT_JSON) {
+        status = print_json(args->baseline, &baseline);
+    } else {
+        fim_buffer text = {0};
+        fim_text_baseline(&text, args->baseline, &baseline);
+        status = fim_buffer_print(&text);
+    }
     fim_baseline_free(&baseline);
     if (status != FIM_OK) {
         fim_print_message("standard output", fim_status_message(status));

@@ -117,8 +117,18 @@ static void test_baseline_commands(void) {
     CHECK_STR(args.target, "dir");
     check_usage_error(PARSE("scan"), "no baseline given (use --baseline)", NULL);
     check_usage_error(PARSE("scan", "-b", "x", "dir"), "unexpected argument", "dir");
-    check_usage_error(PARSE("scan", "-b", "x", "--force"), "option not accepted by this command",
-                      "--force");
+    CHECK(args.format == FIM_FORMAT_TEXT && args.report == NULL);
+    CHECK(PARSE("scan", "-b", "x", "-f", "json", "--report", "r.json", "--force") == FIM_OK);
+    CHECK(args.format == FIM_FORMAT_JSON && args.force);
+    CHECK_STR(args.report, "r.json");
+    CHECK(PARSE("scan", "-b", "x", "--format=text") == FIM_OK && args.format == FIM_FORMAT_TEXT);
+    check_usage_error(PARSE("scan", "-b", "x", "-f", "xml"), "unknown format", "xml");
+    check_usage_error(PARSE("scan", "-b", "x", "-f", "csv"), "this command cannot write the format",
+                      "csv");
+    check_usage_error(PARSE("scan", "-b", "x", "-o", "y"), "option not accepted by this command",
+                      "-o");
+    check_usage_error(PARSE("init", "-o", "x", "a", "--format", "json"),
+                      "option not accepted by this command", "--format");
     static char *const recorded[] = {"--follow-symlinks", "--cross-mounts", "--include-offline"};
     for (size_t i = 0; i < sizeof recorded / sizeof recorded[0]; i++) {
         check_usage_error(PARSE("scan", "-b", "x", recorded[i]),
@@ -127,9 +137,27 @@ static void test_baseline_commands(void) {
     check_usage_error(PARSE("scan", "-b", "x", "--max-depth=1"),
                       "option is taken from the baseline", "--max-depth=1");
 
+    CHECK(PARSE("scan", "-b", "x", "-q", "--no-color") == FIM_OK);
+    CHECK(args.quiet && !args.verbose && args.no_color);
+    CHECK(PARSE("diff", "a", "b", "--verbose") == FIM_OK && args.verbose && !args.no_color);
+    check_usage_error(PARSE("scan", "-b", "x", "-q", "-v"),
+                      "--quiet and --verbose exclude each other", NULL);
+    check_usage_error(PARSE("init", "-o", "x", "a", "-v"), "option not accepted by this command",
+                      "-v");
+    CHECK(PARSE("hash", "--no-color", "x") == FIM_OK && args.no_color);
+
     CHECK(PARSE("info", "x.fim") == FIM_OK && args.command == FIM_COMMAND_INFO);
     CHECK_STR(args.baseline, "x.fim");
     check_usage_error(PARSE("info"), "no baseline given", NULL);
+    CHECK(PARSE("diff", "a", "b", "--report=r", "--force", "-f", "json") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_DIFF && args.file_count == 2);
+    CHECK(PARSE("export", "a", "-f", "csv", "-o", "b", "--force") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_EXPORT && args.format == FIM_FORMAT_CSV && args.force);
+    check_usage_error(PARSE("export"), "no baseline or report given", NULL);
+    check_usage_error(PARSE("diff", "a"), "two baselines are needed", NULL);
+    check_usage_error(PARSE("diff", "a", "b", "c"), "unexpected argument", "c");
+    check_usage_error(PARSE("diff", "a", "b", "-e", "x"), "option not accepted by this command",
+                      "-e");
     check_usage_error(PARSE("info", "x", "y"), "unexpected argument", "y");
     check_usage_error(PARSE("hash", "--force", "x"), "option not accepted by this command",
                       "--force");

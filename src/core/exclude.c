@@ -318,6 +318,16 @@ bool fim_exclude_matches(const fim_exclude *exclude, const char *path, bool is_d
     return false;
 }
 
+bool fim_exclude_matches_below(const fim_exclude *exclude, char *path, bool is_directory) {
+    bool found = fim_exclude_matches(exclude, path, is_directory);
+    for (char *slash = strchr(path, '/'); !found && slash != NULL; slash = strchr(slash + 1, '/')) {
+        *slash = '\0';
+        found = fim_exclude_matches(exclude, path, true);
+        *slash = '/';
+    }
+    return found;
+}
+
 void fim_exclude_free(fim_exclude *exclude) {
     if (exclude == NULL) {
         return;
