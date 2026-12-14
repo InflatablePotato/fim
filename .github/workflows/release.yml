@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: Apache-2.0
+# Makes a draft release for a version tag such as v0.9.0. docs/releasing.md explains the steps.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Unlike the default, this also fails if a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the tag with the version, and look for the key
+        env:
+          HAS_SECRETS: ${{ secrets.FIM_RELEASE_KEY != '' && secrets.FIM_RELEASE_PASSPHRASE != '' }}
+        run: |
+          version=$(sed -nE 's/^project\(fim VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but CMakeLists.txt has version $version" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "The tag is not on master" >&2
+            exit 1
+          fi
+          if [ "$HAS_SECRETS" != true ]; then
+            echo "FIM_RELEASE_KEY or FIM_RELEASE_PASSPHRASE is not set" >&2
+            exit 1
+          fi
+          scripts/check-release-key.sh --required
+
+  build:
+    name: Build
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Unpack the fim that was tested
+        run: tar -xzf dist/fim-*-linux-x86_64.tar.gz --strip-components 1 -C "$RUNNER_TEMP"
+      # The only step that can see the secrets.
+      - name: Sign SHA256SUMS
+        env:
+          FIM_RELEASE_KEY: ${{ secrets.FIM_RELEASE_KEY }}
+          FIM_RELEASE_PASSPHRASE: ${{ secrets.FIM_RELEASE_PASSPHRASE }}
+        run: scripts/sign-release.sh "$RUNNER_TEMP/fim" dist docs/fim-release.pub
+      - name: Add the public key
+        run: cp docs/fim-release.pub dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # GitHub offers attestations only to public repositories, except on Enterprise Cloud. This starts
+  # to run by itself with the first release after the repository has become public.
+  attest:
+    name: Attest the build
+    needs: sign
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/fim-*.tar.gz
+            dist/fim-*.zip
+
+  publish:
+    name: Make a draft release
+    needs: [sign, attest]
+    if: ${{ !cancelled() && needs.sign.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.attest.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: dist
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTESTED: ${{ needs.attest.result }}
+        run: |
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            echo "This is a **beta**. Read [what it can and cannot do]($repository/blob/$GITHUB_REF_NAME/README.md) first."
+            echo
+            echo "The programs have no paid code signature, so Windows and macOS warn about them."
+            echo "[Verify your download]($repository/blob/$GITHUB_REF_NAME/docs/verify-download.md) before you run it."
+            echo
+            echo "Release key: \`$(scripts/check-release-key.sh --required)\`"
+            if [ "$ATTESTED" != success ]; then
+              echo
+              echo "This release has no build provenance attestation."
+            fi
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
+            --title "FIM ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*

@@ -58,8 +58,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
-          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg*.json') }}-${{ github.run_id }}
+          restore-keys: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg*.json') }}-
 
       - name: Configure
         run: cmake --preset debug
@@ -117,27 +117,6 @@ jobs:
           "$fim" info sample/baseline.fim
           sudo umount sample/version
 
-      # To try by hand. It needs its DLLs; the static build of spec section 14 comes in Milestone 6.
-      - name: Build the release version (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          cmake --preset release -DBUILD_TESTING=OFF
-          cmake --build --preset release
-          mkdir package
-          cp build/release/Release/{fim.exe,libcrypto-3-x64.dll} package/
-          cp "$(cygpath -S)/vcruntime140.dll" package/
-          package/fim.exe --version
-          package/fim.exe algorithms
-          package/fim.exe hash README.md
-      - name: Upload the release version (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: fim-windows-x64
-          path: package
-          if-no-files-found: error
-          retention-days: 14
-
   fuzz:
     name: Fuzz the parsers
     runs-on: ubuntu-24.04
@@ -173,5 +152,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check that every source file has an SPDX header
         run: scripts/check-headers.sh
+      - name: Check that the documents name the release key
+        run: scripts/check-release-key.sh
+      - name: Check the scripts
+        run: shellcheck scripts/*.sh
       - run: clang-format-18 --version
       - run: git ls-files '*.c' '*.h' ':!third_party' | xargs clang-format-18 --dry-run --Werror

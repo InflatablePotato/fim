@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: Apache-2.0
+# Builds the self-contained programs, tests exactly those files and packs them. release.yml calls
+# this for a version tag. Pull requests run it only if they touch the build, because it takes many
+# minutes, and those on macOS count several times in a private repository.
+name: Release build
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/build-release.yml
+      - .github/workflows/release.yml
+      - CMakeLists.txt
+      - CMakePresets.json
+      - scripts/**
+      - third_party/**
+      - vcpkg*.json
+
+permissions:
+  contents: read
+
+# Unlike the default, this also fails if a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    env:
+      # 3.24.4, for both architectures
+      ALPINE: alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+      FIM: build/release-static/fim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build with musl
+        run: |
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" "$ALPINE" \
+            scripts/build-linux-release.sh "$(id -u):$(id -g)"
+          sha256sum "$FIM" | tee built.sha256
+      - name: Check that it needs no library
+        run: |
+          scripts/check-dependencies.sh linux "$FIM"
+          if scripts/check-dependencies.sh linux /bin/ls; then
+            echo "The check accepts a dynamic program" >&2
+            exit 1
+          fi
+      - name: Run it where there is nothing else
+        run: |
+          mkdir empty
+          cp "$FIM" empty/
+          sudo chroot empty /fim --version
+          sudo chroot empty /fim hash /fim
+          rm -r empty
+      - name: Test
+        run: ctest --preset release-static --output-on-failure
+        env:
+          FIM_TEST_SUDO: 1
+      - name: Show why tests were skipped
+        if: always()
+        run: grep -h "\.\.\. skipped" build/release-static/Testing/Temporary/LastTest.log || true
+      - name: Pack the file that was tested
+        run: |
+          sha256sum -c built.sha256
+          scripts/package.py "$FIM" linux-${{ matrix.arch }} dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      FIM: build/release-static/Release/fim.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cmake --preset release-static -DVCPKG_TARGET_TRIPLET=x64-windows-static \
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT//\\//}/scripts/buildsystems/vcpkg.cmake"
+          cmake --build --preset release-static --parallel
+          sha256sum "$FIM" | tee built.sha256
+      - name: Check that it needs only DLLs of Windows
+        run: |
+          scripts/check-dependencies.sh windows "$FIM"
+          if scripts/check-dependencies.sh windows "$(command -v cmake)"; then
+            echo "The check accepts a program that needs other DLLs" >&2
+            exit 1
+          fi
+      - name: Test
+        run: ctest --preset release-static --output-on-failure
+      - name: Show why tests were skipped
+        if: always()
+        run: grep -h "\.\.\. skipped" build/release-static/Testing/Temporary/LastTest.log || true
+      - name: Pack the file that was tested
+        run: |
+          sha256sum -c built.sha256
+          python scripts/package.py "$FIM" windows-x64 dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x64
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS universal
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      FIM: build/release-static/fim
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build OpenSSL for both architectures
+        run: |
+          scripts/build-openssl.sh darwin64-arm64-cc "$RUNNER_TEMP/openssl"
+          scripts/build-openssl.sh darwin64-x86_64-cc "$RUNNER_TEMP/openssl-x86_64"
+          lipo -create "$RUNNER_TEMP/openssl/lib/libcrypto.a" \
+            "$RUNNER_TEMP/openssl-x86_64/lib/libcrypto.a" -output libcrypto.a
+          mv libcrypto.a "$RUNNER_TEMP/openssl/lib/libcrypto.a"
+      - name: Build
+        run: |
+          OPENSSL_ROOT_DIR="$RUNNER_TEMP/openssl" cmake --preset release-static \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          cmake --build --preset release-static --parallel
+          shasum -a 256 "$FIM" | tee built.sha256
+      - name: Check that it needs only the system library
+        run: |
+          scripts/check-dependencies.sh macos "$FIM"
+          if scripts/check-dependencies.sh macos /usr/bin/curl; then
+            echo "The check accepts a program that needs other libraries" >&2
+            exit 1
+          fi
+      - name: Test on Apple silicon
+        run: ctest --preset release-static --output-on-failure
+      - name: Show why tests were skipped
+        if: always()
+        run: grep -h "\.\.\. skipped" build/release-static/Testing/Temporary/LastTest.log || true
+      - name: Pack the file that was tested
+        run: |
+          shasum -a 256 -c built.sha256
+          scripts/package.py "$FIM" macos-universal dist
+          tar -czf test-programs.tar.gz -C build/release-static tests/walk_probe \
+            $(cd build/release-static && ls tests/test_* tests/replay_* | grep -v '\.')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-universal
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-test-programs
+          path: test-programs.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-intel:
+    name: macOS universal on Intel
+    needs: macos
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-universal
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-test-programs
+          path: programs
+      - name: Test the packed program
+        run: |
+          test "$(uname -m)" = x86_64
+          tar -xzf programs/test-programs.tar.gz -C programs
+          tar -xzf dist/fim-*.tar.gz --strip-components 1 -C programs
+          for program in programs/tests/test_*; do
+            echo "$program"
+            "$program"
+          done
+          for name in baseline checksums reports signature; do
+            "programs/tests/replay_$name" tests/fuzz/corpus/"$name"/*
+          done
+          python3 tests/integration/test_cli.py --fim programs/fim --probe programs/tests/walk_probe
+
+  # The script of the real release, with a key that is made here and thrown away.
+  rehearse:
+    name: Rehearse signing
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Sign and verify
+        run: |
+          tar -xzf dist/fim-*-linux-x86_64.tar.gz --strip-components 1 -C "$RUNNER_TEMP"
+          fim="$RUNNER_TEMP/fim"
+          export FIM_RELEASE_PASSPHRASE="only for this run"
+          "$fim" keygen --out throwaway.key --passphrase-env FIM_RELEASE_PASSPHRASE
+          "$fim" keygen --out other.key --passphrase-env FIM_RELEASE_PASSPHRASE
+          FIM_RELEASE_KEY=$(cat throwaway.key)
+          export FIM_RELEASE_KEY
+          scripts/sign-release.sh "$fim" dist throwaway.pub 2>&1 | tee output.txt
+          if grep -qF -e "$FIM_RELEASE_PASSPHRASE" -e "$(sed -n 2p throwaway.key)" output.txt; then
+            echo "A secret was printed" >&2
+            exit 1
+          fi
+          rm dist/SHA256SUMS.sig
+          code=0
+          scripts/sign-release.sh "$fim" dist other.pub || code=$?
+          test "$code" -eq 5 # the published key is not the one that signed
+          ls -l dist
