@@ -584,13 +584,13 @@ class BaselineCases:
         self.addCleanup(process.kill)
         return process
 
-    def start_long_init(self, *args, **options):
+    def start_long_init(self, *args, size=2_000_000_000, **options):
         """Starts an init that takes a while, and returns once it has begun to hash."""
         self.make_tree()
         self.write("root/big", b"")
         if WINDOWS:
             self.run_tool("fsutil", "sparse", "setflag", self.path("root/big"))
-        os.truncate(self.path("root/big"), 2_000_000_000)
+        os.truncate(self.path("root/big"), size)
         process = self.start_fim("init", "root", "-o", "base.fim", *args, **options)
         for line in process.stdout:
             if line.startswith("Options:"):
@@ -608,7 +608,9 @@ class BaselineCases:
         self.assertEqual(self.files_here(), ["base.fim", "root"])
 
     def check_interrupted(self, number, **options):
-        process = self.start_long_init(**options)
+        # Windows can deliver the event seconds late. This file takes much longer than that, so init
+        # can finish only if the event is lost, which is an error.
+        process = self.start_long_init(size=40_000_000_000, **options)
         process.send_signal(number)
         stdout, stderr = process.communicate(timeout=60)
         self.assertEqual((process.returncode, stdout, stderr), (3, "", "fim: interrupted\n"))
