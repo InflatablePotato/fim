@@ -99,6 +99,7 @@ add_library(fim_core STATIC
   src/core/walk.c
   src/crypto/base64.c
   src/crypto/digest.c
+  src/crypto/init.c
   src/crypto/random.c
   src/crypto/sign.c
   src/reporting/buffer.c
