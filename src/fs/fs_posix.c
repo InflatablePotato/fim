@@ -530,6 +530,23 @@ void fim_fs_list_free(fim_dir_list *list) {
     *list = (fim_dir_list){0};
 }
 
+fim_status fim_fs_list_streams(const fim_node *node, fim_stream_list *list) {
+    (void)node;
+    *list = (fim_stream_list){0};
+    return FIM_OK;
+}
+
+void fim_fs_stream_list_free(fim_stream_list *list) {
+    (void)list; /* always empty */
+}
+
+fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream) {
+    (void)node;
+    (void)name;
+    *stream = (fim_node){.handle = -1};
+    return FIM_ERR_NOT_FOUND;
+}
+
 struct fim_output {
     fim_node directory;
     char *name;

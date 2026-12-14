@@ -780,6 +780,161 @@ void fim_fs_list_free(fim_dir_list *list) {
     *list = (fim_dir_list){0};
 }
 
+static const wchar_t stream_suffix[] = L":$DATA";
+enum { STREAM_SUFFIX_LENGTH = sizeof stream_suffix / sizeof stream_suffix[0] - 1 };
+
+static bool volume_has_streams(HANDLE handle) {
+    DWORD flags = 0;
+    return GetVolumeInformationByHandleW(handle, NULL, 0, NULL, NULL, &flags, NULL, 0) &&
+           (flags & FILE_NAMED_STREAMS) != 0;
+}
+
+/* Asks for all streams at once, because there is no way to continue. The caller frees *data. If
+ * there are no streams, *data is NULL. */
+static fim_status query_streams(HANDLE handle, unsigned char **data, bool *supported) {
+    enum { FIRST = 4096, MOST = 1 << 26 };
+    *data = NULL;
+    *supported = true;
+    for (DWORD capacity = FIRST; capacity <= MOST; capacity *= 2) {
+        unsigned char *buffer = malloc(capacity);
+        if (buffer == NULL) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        if (GetFileInformationByHandleEx(handle, FileStreamInfo, buffer, capacity)) {
+            *data = buffer;
+            return FIM_OK;
+        }
+        DWORD error = GetLastError();
+        free(buffer);
+        switch (error) {
+        case ERROR_HANDLE_EOF: /* a directory without any */
+            return FIM_OK;
+        case ERROR_MORE_DATA:
+        case ERROR_INSUFFICIENT_BUFFER:
+            break;
+        case ERROR_INVALID_PARAMETER:
+        case ERROR_INVALID_FUNCTION:
+        case ERROR_NOT_SUPPORTED:
+            *supported = volume_has_streams(handle);
+            return *supported ? FIM_ERR_IO : FIM_OK;
+        default:
+            return status_from_win32(error);
+        }
+    }
+    return FIM_ERR_IO;
+}
+
+/* Adds ":name:$DATA" to the list. The main content, "::$DATA", is left out. */
+static fim_status append_stream(const FILE_STREAM_INFO *info, fim_stream_list *list,
+                                size_t *capacity) {
+    size_t length = info->StreamNameLength / sizeof(wchar_t);
+    const wchar_t *wide = info->StreamName;
+    if (length < 1 + STREAM_SUFFIX_LENGTH || wide[0] != L':' ||
+        wmemcmp(wide + length - STREAM_SUFFIX_LENGTH, stream_suffix, STREAM_SUFFIX_LENGTH) != 0) {
+        return FIM_ERR_IO; /* of a type that FIM does not know */
+    }
+    if (length == 1 + STREAM_SUFFIX_LENGTH) {
+        return FIM_OK;
+    }
+    if (list->count == *capacity) {
+        size_t grown = *capacity == 0 ? 4 : *capacity * 2;
+        fim_stream_info *items = realloc(list->items, grown * sizeof *items);
+        if (items == NULL) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        list->items = items;
+        *capacity = grown;
+    }
+    char *name;
+    fim_status status = from_wide(wide + 1, length - 1 - STREAM_SUFFIX_LENGTH, &name);
+    if (status == FIM_OK) {
+        list->items[list->count++] =
+            (fim_stream_info){.name = name, .size = (uint64_t)info->StreamSize.QuadPart};
+    }
+    return status;
+}
+
+static int compare_streams(const void *left, const void *right) {
+    return strcmp(((const fim_stream_info *)left)->name, ((const fim_stream_info *)right)->name);
+}
+
+fim_status fim_fs_list_streams(const fim_node *node, fim_stream_list *list) {
+    *list = (fim_stream_list){0};
+    unsigned char *data;
+    fim_status status = query_streams((HANDLE)node->handle, &data, &list->supported);
+    size_t capacity = 0;
+    for (const unsigned char *position = data; status == FIM_OK && position != NULL;) {
+        const FILE_STREAM_INFO *info = (const FILE_STREAM_INFO *)position;
+        status = append_stream(info, list, &capacity);
+        position = info->NextEntryOffset == 0 ? NULL : position + info->NextEntryOffset;
+    }
+    free(data);
+    if (status != FIM_OK) {
+        fim_fs_stream_list_free(list);
+        return status;
+    }
+    if (list->count > 1) {
+        qsort(list->items, list->count, sizeof *list->items, compare_streams);
+    }
+    return FIM_OK;
+}
+
+void fim_fs_stream_list_free(fim_stream_list *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].name);
+    }
+    free(list->items);
+    *list = (fim_stream_list){0};
+}
+
+/* Opens a stream whose name is complete. */
+static fim_status open_stream(const fim_node *node, const wchar_t *name, fim_node *stream) {
+    HANDLE parent = (HANDLE)node->handle;
+    size_t length = wcslen(name);
+    /* As in open_content: only a cloud placeholder is a reparse point here. */
+    bool follow = (node->metadata.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    HANDLE handle;
+    fim_status status = open_child(parent, name, length, OPEN_FILE, follow, &handle);
+    if (status == FIM_ERR_IN_USE) {
+        stream->writers_allowed = true;
+        status = open_child(parent, name, length, OPEN_FILE_SHARED, follow, &handle);
+    }
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = read_metadata(handle, &stream->metadata);
+    if (status != FIM_OK) {
+        (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
+        return status;
+    }
+    stream->handle = (intptr_t)handle;
+    stream->is_open = true;
+    return FIM_OK;
+}
+
+fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream) {
+    *stream =
+        (fim_node){.handle = (intptr_t)INVALID_HANDLE_VALUE, .was_offline = node->was_offline};
+    wchar_t *wide;
+    size_t length;
+    fim_status status = to_wide(name, &wide, &length);
+    if (status != FIM_OK) {
+        return status;
+    }
+    wchar_t *full = calloc(length + STREAM_SUFFIX_LENGTH + 2, sizeof *full);
+    if (full == NULL) {
+        status = FIM_ERR_NO_MEMORY;
+    } else {
+        full[0] = L':';
+        memcpy(full + 1, wide, length * sizeof *full);
+        memcpy(full + 1 + length, stream_suffix, sizeof stream_suffix);
+        status = open_stream(node, full, stream);
+    }
+    free(full);
+    free(wide);
+    return status;
+}
+
 struct fim_output {
     fim_node directory;
     wchar_t *path;      /* of the file, with the long-path prefix */

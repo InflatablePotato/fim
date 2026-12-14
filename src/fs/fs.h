@@ -146,6 +146,31 @@ typedef struct {
 fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list);
 void fim_fs_list_free(fim_dir_list *list);
 
+typedef struct {
+    char *name; /* without the ":" before and the ":$DATA" after it */
+    uint64_t size;
+} fim_stream_info;
+
+/* The alternate data streams of a file or directory, in ascending order of the bytes of the names.
+ */
+typedef struct {
+    bool supported; /* clear if the system or the filesystem has no streams; then the list is empty
+                     */
+    fim_stream_info *items;
+    size_t count;
+} fim_stream_list;
+
+/* Lists the streams of an open file or directory. On success the caller frees the list. */
+fim_status fim_fs_list_streams(const fim_node *node, fim_stream_list *list);
+void fim_fs_stream_list_free(fim_stream_list *list);
+
+/*
+ * Opens a stream of an open file or directory for reading, relative to its handle. Nobody can write
+ * to the stream while it is open, unless stream->writers_allowed is set. On success the caller
+ * calls fim_fs_close.
+ */
+fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream);
+
 /*
  * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
  * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
