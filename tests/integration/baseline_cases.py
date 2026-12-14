@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests of init, scan and info. CliTest in test_cli.py inherits them, with its helpers."""
 
 import base64

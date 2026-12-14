@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "core/status.h"
 
 const char *fim_status_message(fim_status status) {

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 foreach(name args baseline checksum_file compare digest exclude hash_file output path signature similar status terminal)
   add_executable(test_${name} unit/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE fim_core)

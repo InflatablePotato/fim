@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests of keygen, sign, check-sig and of signature checks in the other commands. CliTest in
 test_cli.py inherits them, with its helpers and those of baseline_cases.py."""
 

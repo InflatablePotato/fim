@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_CRYPTO_BASE64_H
 #define FIM_CRYPTO_BASE64_H
 

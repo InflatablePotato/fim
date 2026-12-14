@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_REPORTING_REPORT_JSON_H
 #define FIM_REPORTING_REPORT_JSON_H
 

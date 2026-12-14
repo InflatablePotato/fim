@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Fuzz target for the parser of checksum files. Any input is allowed, also lines that are not
  * valid, but what the parser returns must always be consistent.

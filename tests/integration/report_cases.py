@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests of renames, JSON output, reports, verify, diff and export. CliTest in test_cli.py inherits
 them, with its helpers and those of baseline_cases.py."""
 

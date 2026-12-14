@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Runs a fuzz target once on each file given, where libFuzzer is not available. This keeps old
  * findings fixed on every platform.

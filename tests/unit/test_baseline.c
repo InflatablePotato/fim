@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* The baseline format: the parser's rules one by one, and writing what was read. */
 #include "baseline/baseline.h"
 #include "core/clock.h"

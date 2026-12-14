@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Walks a directory like "fim hash", but pauses at each object so that the integration tests can
  * change the tree at an exact point. The object has then been opened (and a directory listed), but

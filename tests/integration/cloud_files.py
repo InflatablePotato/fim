@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Creates cloud placeholders with the Windows Cloud Files API (cldapi.dll), for test_cli.py."""
 
 import ctypes

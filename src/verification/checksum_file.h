@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_VERIFICATION_CHECKSUM_FILE_H
 #define FIM_VERIFICATION_CHECKSUM_FILE_H
 

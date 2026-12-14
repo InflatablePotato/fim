@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_FS_FS_H
 #define FIM_FS_FS_H
 

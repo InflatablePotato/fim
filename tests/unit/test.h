@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_TESTS_TEST_H
 #define FIM_TESTS_TEST_H
 

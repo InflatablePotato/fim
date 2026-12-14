@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Keys, signatures and the signature file. The vectors are those of RFC 8032, section 7.1. */
 #include "baseline/signature.h"
 #include "crypto/base64.h"

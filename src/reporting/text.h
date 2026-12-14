@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_REPORTING_TEXT_H
 #define FIM_REPORTING_TEXT_H
 

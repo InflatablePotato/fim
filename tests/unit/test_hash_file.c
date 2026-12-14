@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Links, FIFOs and permissions need platform calls, so tests/integration covers those. */
 #include "core/hash_file.h"
 #include "test.h"

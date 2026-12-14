@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Integration tests for the fim command line. Standard library only.
 
     test_cli.py --list                               print the test names
