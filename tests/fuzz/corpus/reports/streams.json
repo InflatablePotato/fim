@@ -1,0 +1,119 @@
+{
+  "format": "fim-report",
+  "version": 1,
+  "fim_version": "0.4.0",
+  "command": "diff",
+  "started": "2026-12-14T05:54:45Z",
+  "finished": "2026-12-14T05:54:45Z",
+  "host": "host",
+  "platform": "windows",
+  "baseline": {
+    "file": "w1.fim",
+    "id": "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c",
+    "created": "2026-12-12T21:00:00Z",
+    "signature": "not_checked",
+    "platform": "windows",
+    "root": "C:\\Data",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [
+        "b.fim",
+        "b.fim.sig"
+      ],
+      "exclude_icase": true,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": []
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 1,
+      "pseudo_filesystem": 0
+    }
+  },
+  "new_baseline": {
+    "file": "w2.fim",
+    "id": "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c",
+    "created": "2026-12-12T21:00:00Z",
+    "signature": "not_checked",
+    "platform": "windows",
+    "root": "C:\\Data",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [
+        "b.fim",
+        "b.fim.sig"
+      ],
+      "exclude_icase": true,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": []
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 1,
+      "pseudo_filesystem": 0
+    }
+  },
+  "includes_unchanged": true,
+  "counts": {
+    "unchanged": 0,
+    "modified": 1,
+    "metadata": 0,
+    "renamed": 0,
+    "created": 0,
+    "deleted": 0,
+    "changing": 0,
+    "errors": 0,
+    "skipped": 1,
+    "excluded": 0
+  },
+  "conditions": {
+    "differences": true,
+    "incomplete": false,
+    "options_differ": [],
+    "entries_with_streams": 0
+  },
+  "warnings": [],
+  "exit_code": 1,
+  "entries": [
+    {
+      "result": "skipped",
+      "path": "Cloud",
+      "reason": "cloud_placeholder"
+    },
+    {
+      "result": "modified",
+      "path_b64": "Ye2ggA==",
+      "path_display": "a���",
+      "fields": [
+        "streams"
+      ],
+      "streams": [
+        {
+          "name": "Zone.Identifier",
+          "change": "changed",
+          "old_size": 26,
+          "new_size": 30
+        },
+        {
+          "name": "a;b",
+          "change": "added",
+          "new_size": 1
+        },
+        {
+          "name_b64": "Yu2ggA==",
+          "name_display": "b���",
+          "change": "removed",
+          "old_size": 0
+        }
+      ]
+    }
+  ]
+}

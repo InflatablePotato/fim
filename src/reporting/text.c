@@ -23,8 +23,6 @@ static const char *const reasons[FIM_REASON_COUNT] = {
     [FIM_REASON_NOT_IN_BASELINE] = "not in the baseline",
 };
 
-static const char signature_text[] = "not checked"; /* signatures arrive in Milestone 5 */
-
 void fim_text_field(fim_buffer *b, const char *label, const char *text) {
     fim_buffer_format(b, "%-13s", label);
     fim_buffer_add_name(b, text);
@@ -89,11 +87,27 @@ void fim_text_no_digest(fim_buffer *b, const fim_baseline_counts *counts) {
                       counts->errors + placeholder + pseudo, counts->errors, placeholder, pseudo);
 }
 
-void fim_text_baseline(fim_buffer *b, const char *file, const fim_baseline *baseline) {
+static void add_signature(fim_buffer *b, const fim_signature_info *signature) {
+    if (signature->state != FIM_SIGNATURE_VALID) {
+        fim_text_field(
+            b, "Signature:", signature->state == FIM_SIGNATURE_NONE ? "none" : "not checked");
+        return;
+    }
+    /* The whole fingerprint is in JSON and in the output of check-sig. */
+    const char *digits = strchr(signature->key_fingerprint, ':');
+    fim_buffer_format(b, "%-13svalid (key %.8s)\n", "Signature:", digits == NULL ? "" : digits + 1);
+}
+
+void fim_text_complete(fim_buffer *b, const fim_baseline *baseline) {
+    fim_text_field(b, "Complete:", baseline->counts.errors == 0 ? "yes" : "no (PARTIAL baseline)");
+}
+
+void fim_text_baseline(fim_buffer *b, const char *file, const fim_signature_info *signature,
+                       const fim_baseline *baseline) {
     fim_text_field(b, "Baseline:", file);
     fim_text_field(b, "ID:", baseline->id);
     fim_text_field(b, "Created:", baseline->created);
-    fim_text_field(b, "Signature:", signature_text);
+    add_signature(b, signature);
     fim_text_field(b, "FIM version:", baseline->fim_version);
     fim_text_field(b, "Host:", baseline->host);
     fim_text_field(b, "Platform:", fim_platform_name(baseline->platform));
@@ -101,7 +115,7 @@ void fim_text_baseline(fim_buffer *b, const char *file, const fim_baseline *base
     fim_text_field(b, "Algorithm:", fim_algorithm_label(baseline->algorithm));
     fim_text_options(b, &baseline->options);
     const fim_baseline_counts *counts = &baseline->counts;
-    fim_text_field(b, "Complete:", counts->errors == 0 ? "yes" : "no (PARTIAL baseline)");
+    fim_text_complete(b, baseline);
     fim_buffer_format(b, "%-13s%zu", "Entries:", baseline->entry_count);
     const char *separator = " (";
     for (int i = 0; i < FIM_COUNT_TYPES; i++) {
@@ -120,6 +134,44 @@ static void start_part(fim_buffer *b, bool *any) {
     *any = true;
 }
 
+/* The label comes before the name, so that no name can look like another change. */
+static void add_stream_change(fim_buffer *b, const fim_stream_change *change) {
+    fim_buffer_format(b, "stream %s: ", fim_stream_change_name(change->kind));
+    fim_buffer_add_name(b, change->name);
+    if (change->kind == FIM_STREAM_CHANGED) {
+        fim_buffer_format(b, ", %" PRIu64 " -> %" PRIu64 " bytes", change->old_size,
+                          change->new_size);
+    } else {
+        fim_buffer_format(b, ", %" PRIu64 " bytes",
+                          change->kind == FIM_STREAM_ADDED ? change->new_size : change->old_size);
+    }
+}
+
+/* Adds the fields, apart from the streams, which have more to say. */
+static void add_fields(fim_buffer *b, const fim_finding *finding, bool *any) {
+    const fim_text_list *fields = &finding->fields;
+    bool first = true;
+    for (size_t i = 0; i < fields->count; i++) {
+        const char *name = fields->items[i];
+        /* If nothing else differs, that the content does is what the label says. */
+        bool is_content = finding->result == FIM_RESULT_MODIFIED && strcmp(name, "content") == 0;
+        if (strcmp(name, "streams") == 0 || (is_content && finding->streams.count == 0)) {
+            continue;
+        }
+        if (first) {
+            start_part(b, any);
+            fim_buffer_add(b, finding->reason == FIM_REASON_NO_DIGEST ? "changed: " : "");
+        }
+        fim_buffer_add(b, first ? "" : ", ");
+        fim_buffer_add_name(b, name);
+        first = false;
+    }
+    for (size_t i = 0; i < finding->streams.count; i++) {
+        start_part(b, any);
+        add_stream_change(b, &finding->streams.items[i]);
+    }
+}
+
 void fim_text_detail(fim_buffer *b, const fim_finding *finding) {
     bool any = false;
     if (finding->reason == FIM_REASON_PLACEHOLDER || finding->reason == FIM_REASON_PSEUDO_FS) {
@@ -136,15 +188,7 @@ void fim_text_detail(fim_buffer *b, const fim_finding *finding) {
         fim_buffer_format(b, "type: %s -> %s", fim_type_name(finding->old_type),
                           fim_type_name(finding->new_type));
     }
-    /* That the content differs is what the label says. */
-    const fim_text_list *fields = &finding->fields;
-    bool is_content = finding->result == FIM_RESULT_MODIFIED && fields->count > 0 &&
-                      strcmp(fields->items[0], "content") == 0;
-    if (fields->count > 0 && !is_content) {
-        start_part(b, &any);
-        fim_buffer_add(b, finding->reason == FIM_REASON_NO_DIGEST ? "changed: " : "");
-        add_names(b, fields->items, fields->count);
-    }
+    add_fields(b, finding, &any);
     if (finding->error != FIM_OK) {
         start_part(b, &any);
         fim_buffer_add(b, fim_status_message(finding->error));
@@ -197,7 +241,7 @@ static void add_source(fim_buffer *b, const char *label, const fim_report_source
     fim_text_field(b, label, source->file);
     fim_text_field(b, "ID:", source->baseline->id);
     fim_text_field(b, "Created:", source->baseline->created);
-    fim_text_field(b, "Signature:", signature_text);
+    add_signature(b, &source->signature);
 }
 
 void fim_text_header(fim_buffer *b, const fim_report *report) {
@@ -335,8 +379,9 @@ void fim_text_summary(fim_buffer *b, const fim_report *report, bool quiet) {
     }
     add_differing_options(b, report);
     if (report->entries_with_streams > 0) {
-        fim_buffer_format(b, "Not compared by this version: streams of %" PRIu64 " entries\n",
-                          report->entries_with_streams);
+        fim_buffer_format(
+            b, "Streams not compared: %" PRIu64 " entries (only one side has recorded them)\n",
+            report->entries_with_streams);
     }
     fim_buffer_format(b, "Result: %s%s (exit %d)\n", report->incomplete ? "INCOMPLETE, " : "",
                       report->differences ? "DIFFERENCES FOUND" : "NO DIFFERENCES",

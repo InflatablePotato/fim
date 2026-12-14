@@ -21,6 +21,9 @@ static const char usage_commands[] =
     "  fim diff [options] [--] <old> <new>         Compare two baselines\n"
     "  fim info [options] <baseline>               Show what a baseline contains\n"
     "  fim export [options] <baseline|report>      Convert to text, JSON or CSV\n"
+    "  fim keygen [options] --out <file>           Create a key pair for signing baselines\n"
+    "  fim sign [options] --key <file> <baseline>  Write the signature <baseline>.sig\n"
+    "  fim check-sig --pubkey <file> <baseline>    Verify the signature of a baseline\n"
     "  fim algorithms                              List supported algorithms\n"
     "  fim --version                               Print the version\n"
     "  fim --help                                  Print this help\n"
@@ -55,10 +58,22 @@ static const char usage_options[] =
     "  -a, --algorithm <name>   The algorithm of a list that does not name it\n"
     "      --follow-symlinks, --include-offline  As for hash\n"
     "\n"
+    "Options for signatures:\n"
+    "      --pubkey <file>      Require a valid signature by this key (scan, diff, info, "
+    "check-sig).\n"
+    "                           Without it, signatures are not checked\n"
+    "      --expect-id <id>     Accept only the baseline with this ID (scan, info)\n"
+    "      --not-before <date>  Accept no older baseline (scan, info); a date or time in UTC\n"
+    "      --passphrase-file <file>, --passphrase-env <name>\n"
+    "                           Where to read the passphrase of the private key, instead of the\n"
+    "                           terminal (keygen, sign)\n"
+    "      --no-passphrase      Do not encrypt the private key (keygen)\n"
+    "\n"
     "Options for output:\n"
     "  -f, --format <name>      text (default) or json; export also has csv. Not for init\n"
     "      --report <file>      Also write a JSON report of the differences (scan, diff)\n"
-    "      --force              Replace an existing output file or report\n"
+    "      --force              Replace an existing output file, report or signature. Not for "
+    "keygen\n"
     "  -q, --quiet              Only results and what is needed to judge them (init, scan, verify, "
     "diff)\n"
     "  -v, --verbose            Also list what has not changed (scan, diff)\n"
@@ -70,7 +85,8 @@ static const char usage_options[] =
     "\n"
     "Exit codes: 0 success or no differences, 1 differences found, 2 invalid usage,\n"
     "            3 file or I/O error, or not everything was checked,\n"
-    "            4 invalid baseline, report or checksum file\n";
+    "            4 invalid or unexpected baseline, report or checksum file,\n"
+    "            5 the signature is missing or not valid, or the passphrase is wrong\n";
 
 static int usage_failure(const fim_args_error *error) {
     char *escaped = NULL;
@@ -139,6 +155,15 @@ int fim_run(int argc, char **argv) {
         break;
     case FIM_COMMAND_EXPORT:
         exit_code = fim_run_export(&args);
+        break;
+    case FIM_COMMAND_KEYGEN:
+        exit_code = fim_run_keygen(&args);
+        break;
+    case FIM_COMMAND_SIGN:
+        exit_code = fim_run_sign(&args);
+        break;
+    case FIM_COMMAND_CHECK_SIG:
+        exit_code = fim_run_check_sig(&args);
         break;
     }
     if (status != FIM_OK) {

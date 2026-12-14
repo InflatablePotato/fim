@@ -8,8 +8,9 @@
 
 /*
  * Describes an object that a walk visits, as a baseline would record it. Problems with the object
- * itself become part of the description. read_content tells whether to hash a regular file; without
- * it, the entry has no hash. open must be the options of the walk.
+ * itself become part of the description. read_content tells whether to hash a regular file and
+ * the streams of a file or directory; without it, the entry has neither. open must be the options
+ * of the walk.
  *
  * Fails only with FIM_ERR_NO_MEMORY, FIM_ERR_CRYPTO or FIM_ERR_INTERRUPTED. On success the caller
  * calls fim_entry_free.

@@ -10,12 +10,14 @@
 #include "baseline/baseline.h"
 #include "baseline/compare.h"
 #include "baseline/findings.h"
+#include "baseline/signature.h"
 #include "core/clock.h"
 
 /* A baseline that was compared. Its entries are not used. */
 typedef struct {
     char *file; /* as named by the user; NULL if there is no such baseline */
     const fim_baseline *baseline;
+    fim_signature_info signature;
     fim_baseline *owned; /* the same if the report was read from a file, otherwise NULL */
 } fim_report_source;
 
@@ -40,8 +42,8 @@ typedef struct {
     uint64_t excluded;
     bool differences;
     bool incomplete;
-    fim_text_list options_differ; /* names of options, or "algorithm" */
-    uint64_t entries_with_streams;
+    fim_text_list options_differ;  /* names of options, or "algorithm" */
+    uint64_t entries_with_streams; /* only on one side, so they were not compared */
 
     bool other_platform; /* warnings */
     bool other_target;
@@ -57,7 +59,8 @@ typedef struct {
  * Fills in version, host, time and the file of the old baseline. Afterwards the caller sets what
  * else is known. fim_report_free has to be called even if this fails.
  */
-fim_status fim_report_start(fim_report *report, const char *file, const fim_baseline *baseline);
+fim_status fim_report_start(fim_report *report, const char *file,
+                            const fim_signature_info *signature, const fim_baseline *baseline);
 
 /* Moves the results out of a finished comparison and sets the exit code. */
 fim_status fim_report_finish(fim_report *report, fim_comparison *comparison);
@@ -85,6 +88,7 @@ fim_status fim_report_parse(const char *data, size_t size, fim_report *report,
 
 /* Names that the format uses, shared by the writer and the parser. */
 extern const char *const fim_report_count_names[FIM_RESULT_COUNT]; /* by fim_result */
+extern const char *const fim_signature_names[3];                   /* by fim_signature_state */
 extern const char *const fim_similarity_names[];                   /* by fim_similarity */
 
 #endif

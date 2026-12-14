@@ -163,6 +163,70 @@ static void test_baseline_commands(void) {
                       "--force");
 }
 
+static void test_signing_commands(void) {
+#define ID "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c"
+    CHECK(PARSE("keygen", "--out", "a.key") == FIM_OK && args.command == FIM_COMMAND_KEYGEN);
+    CHECK_STR(args.output, "a.key");
+    CHECK(!args.no_passphrase && args.passphrase_file == NULL && args.passphrase_env == NULL);
+    CHECK(PARSE("keygen", "--out=a", "--no-passphrase") == FIM_OK && args.no_passphrase);
+    CHECK(PARSE("sign", "b", "--key", "k", "--passphrase-file", "p", "--force") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_SIGN && args.force);
+    CHECK_STR(args.baseline, "b");
+    CHECK_STR(args.key, "k");
+    CHECK_STR(args.passphrase_file, "p");
+    CHECK(PARSE("sign", "b", "--key", "k", "--passphrase-env=P") == FIM_OK);
+    CHECK_STR(args.passphrase_env, "P");
+    CHECK(PARSE("check-sig", "b", "--pubkey", "p") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_CHECK_SIG);
+    CHECK_STR(args.pubkey, "p");
+    CHECK_STR(args.baseline, "b");
+    CHECK(PARSE("diff", "a", "b", "--pubkey", "p") == FIM_OK);
+    CHECK_STR(args.pubkey, "p");
+
+    check_usage_error(PARSE("keygen"), "no output file given (use --out)", NULL);
+    check_usage_error(PARSE("keygen", "--out", "a", "b"), "unexpected argument", "b");
+    check_usage_error(PARSE("sign", "b"), "no private key given (use --key)", NULL);
+    check_usage_error(PARSE("sign", "--key", "k"), "no baseline given", NULL);
+    check_usage_error(PARSE("check-sig", "b"), "no public key given (use --pubkey)", NULL);
+    const char *exclusive = "the passphrase options exclude each other";
+    check_usage_error(
+        PARSE("sign", "b", "--key", "k", "--passphrase-env", "P", "--passphrase-file", "p"),
+        exclusive, NULL);
+    check_usage_error(PARSE("keygen", "--out", "a", "--no-passphrase", "--passphrase-env", "P"),
+                      exclusive, NULL);
+    const char *other = "option not accepted by this command";
+    check_usage_error(PARSE("keygen", "--out", "a", "--force"), other, "--force");
+    check_usage_error(PARSE("sign", "b", "--key", "k", "--no-passphrase"), other,
+                      "--no-passphrase");
+    check_usage_error(PARSE("export", "b", "--pubkey", "p"), other, "--pubkey");
+    check_usage_error(PARSE("diff", "a", "b", "--expect-id", ID), other, "--expect-id");
+    check_usage_error(PARSE("diff", "a", "b", "--not-before=2026-01-01"), other,
+                      "--not-before=2026-01-01");
+    check_usage_error(PARSE("scan", "-b", "b", "--require-signature"), "unknown option",
+                      "--require-signature");
+    check_usage_error(PARSE("sign", "b", "--key", "k", "--passphrase", "x"), "unknown option",
+                      "--passphrase");
+
+    CHECK(PARSE("info", "b") == FIM_OK && args.expect_id == NULL && args.not_before[0] == '\0');
+    CHECK(PARSE("info", "b", "--expect-id", ID, "--not-before", "2026-12-12") == FIM_OK);
+    CHECK_STR(args.expect_id, ID);
+    CHECK_STR(args.not_before, "2026-12-12T00:00:00Z");
+    CHECK(PARSE("scan", "-b", "b", "--not-before", "2026-12-12T21:00:01Z") == FIM_OK);
+    CHECK_STR(args.not_before, "2026-12-12T21:00:01Z");
+    static char *const ids[] = {"", "4f1c9a2e", "4F1C9A2E-7b3d-4e8a-9c21-5d6e7f8a9b0c", ID "0"};
+    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        check_usage_error(PARSE("info", "b", "--expect-id", ids[i]), "invalid baseline ID", ids[i]);
+    }
+    static char *const times[] = {"",           "yesterday",           "2026-13-01",
+                                  "2026-02-32", "2026-12-12T21:00:00", "2026-12-12T21:00:00+01:00",
+                                  "12-12-2026"};
+    for (size_t i = 0; i < sizeof times / sizeof times[0]; i++) {
+        check_usage_error(PARSE("info", "b", "--not-before", times[i]),
+                          "invalid date (must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ, in UTC)",
+                          times[i]);
+    }
+}
+
 static void test_hash_errors(void) {
     check_usage_error(PARSE("hash"), "no files given", NULL);
     check_usage_error(PARSE("hash", "--"), "no files given", NULL);
@@ -183,6 +247,7 @@ int main(void) {
     test_hash_traversal_options();
     test_max_depth();
     test_baseline_commands();
+    test_signing_commands();
     test_hash_errors();
     fim_args_free(&args);
     return TEST_RESULT();

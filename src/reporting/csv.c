@@ -50,6 +50,26 @@ static void add_name_cell(fim_buffer *b, const char *name, const char *separator
     end_cell(b, &cell, separator);
 }
 
+/* Adds the name of a stream to a list. Unlike a ":", it can contain the separator of the list. */
+static void add_stream_name(fim_buffer *cell, size_t index, const char *name) {
+    fim_buffer escaped = {0};
+    fim_buffer_add(cell, index == 0 ? "" : ";");
+    if (cell->size == 0) {
+        add_name(&escaped, name);
+    } else {
+        fim_buffer_add_name(&escaped, name);
+    }
+    const char *rest = escaped.data == NULL ? "" : escaped.data;
+    for (const char *end; (end = strchr(rest, ';')) != NULL; rest = end + 1) {
+        fim_buffer_format(cell, "%.*s\\x3B", (int)(end - rest), rest);
+    }
+    fim_buffer_add(cell, rest);
+    if (escaped.status != FIM_OK && cell->status == FIM_OK) {
+        cell->status = escaped.status;
+    }
+    fim_buffer_free(&escaped);
+}
+
 static void add_number(fim_buffer *b, bool is_set, uint64_t number) {
     if (is_set) {
         fim_buffer_format(b, "%" PRIu64, number);
@@ -94,7 +114,7 @@ static void add_metadata(fim_buffer *b, const fim_entry *entry) {
 
 void fim_csv_baseline(fim_buffer *b, const fim_baseline *baseline) {
     fim_buffer_add(b, "path,type,status,error,reason,size,mtime_ns,mode,uid,gid,owner_sid,nlink,"
-                      "win_attrs,xattr,link_target,hash\n");
+                      "win_attrs,xattr,link_target,hash,streams\n");
     for (size_t i = 0; i < baseline->entry_count; i++) {
         const fim_entry *entry = &baseline->entries[i];
         add_name_cell(b, entry->path, ",");
@@ -105,13 +125,20 @@ void fim_csv_baseline(fim_buffer *b, const fim_baseline *baseline) {
                  ",");
         add_metadata(b, entry);
         add_name_cell(b, entry->link_target, ",");
-        add_cell(b, entry->hash, "\n");
+        add_cell(b, entry->hash, ",");
+        fim_buffer cell = {0};
+        for (size_t j = 0; j < entry->stream_count; j++) {
+            const fim_stream *stream = &entry->streams[j];
+            add_stream_name(&cell, j, stream->name);
+            fim_buffer_format(&cell, ":%" PRIu64 ":%s", stream->size, stream->hash);
+        }
+        end_cell(b, &cell, "\n");
     }
 }
 
 void fim_csv_findings(fim_buffer *b, const fim_findings *findings) {
     fim_buffer_add(b, "result,path,old_path,fields,old_type,new_type,error,baseline_error,"
-                      "reason\n");
+                      "reason,streams\n");
     for (size_t i = 0; i < findings->count; i++) {
         const fim_finding *finding = &findings->items[i];
         add_cell(b, fim_result_name(finding->result), ",");
@@ -129,6 +156,19 @@ void fim_csv_findings(fim_buffer *b, const fim_findings *findings) {
         add_cell(b,
                  finding->baseline_error != FIM_OK ? fim_error_name(finding->baseline_error) : NULL,
                  ",");
-        add_cell(b, fim_reason_name(finding->reason), "\n");
+        add_cell(b, fim_reason_name(finding->reason), ",");
+        for (size_t j = 0; j < finding->streams.count; j++) {
+            const fim_stream_change *change = &finding->streams.items[j];
+            add_stream_name(&cell, j, change->name);
+            fim_buffer_format(&cell, ":%s:", fim_stream_change_name(change->kind));
+            if (change->kind != FIM_STREAM_ADDED) {
+                fim_buffer_format(&cell, "%" PRIu64, change->old_size);
+            }
+            fim_buffer_add(&cell, ":");
+            if (change->kind != FIM_STREAM_REMOVED) {
+                fim_buffer_format(&cell, "%" PRIu64, change->new_size);
+            }
+        }
+        end_cell(b, &cell, "\n");
     }
 }

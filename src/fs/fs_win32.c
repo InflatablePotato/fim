@@ -23,6 +23,7 @@
 
 #include "core/path.h"
 #include "crypto/random.h"
+#include "crypto/sign.h"
 
 /* A file whose content is not stored locally, so that reading it starts a download. Windows shows
  * RECALL_ON_OPEN only in directory listings. */
@@ -780,6 +781,248 @@ void fim_fs_list_free(fim_dir_list *list) {
     *list = (fim_dir_list){0};
 }
 
+static const wchar_t stream_suffix[] = L":$DATA";
+enum { STREAM_SUFFIX_LENGTH = sizeof stream_suffix / sizeof stream_suffix[0] - 1 };
+
+static bool volume_has_streams(HANDLE handle) {
+    DWORD flags = 0;
+    return GetVolumeInformationByHandleW(handle, NULL, 0, NULL, NULL, &flags, NULL, 0) &&
+           (flags & FILE_NAMED_STREAMS) != 0;
+}
+
+/* Asks for all streams at once, because there is no way to continue. The caller frees *data. If
+ * there are no streams, *data is NULL. */
+static fim_status query_streams(HANDLE handle, unsigned char **data, bool *supported) {
+    enum { FIRST = 4096, MOST = 1 << 26 };
+    *data = NULL;
+    *supported = true;
+    for (DWORD capacity = FIRST; capacity <= MOST; capacity *= 2) {
+        unsigned char *buffer = malloc(capacity);
+        if (buffer == NULL) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        if (GetFileInformationByHandleEx(handle, FileStreamInfo, buffer, capacity)) {
+            *data = buffer;
+            return FIM_OK;
+        }
+        DWORD error = GetLastError();
+        free(buffer);
+        switch (error) {
+        case ERROR_HANDLE_EOF: /* a directory without any */
+            return FIM_OK;
+        case ERROR_MORE_DATA:
+        case ERROR_INSUFFICIENT_BUFFER:
+            break;
+        case ERROR_INVALID_PARAMETER:
+        case ERROR_INVALID_FUNCTION:
+        case ERROR_NOT_SUPPORTED:
+            *supported = volume_has_streams(handle);
+            return *supported ? FIM_ERR_IO : FIM_OK;
+        default:
+            return status_from_win32(error);
+        }
+    }
+    return FIM_ERR_IO;
+}
+
+/* Adds ":name:$DATA" to the list. The main content, "::$DATA", is left out. */
+static fim_status append_stream(const FILE_STREAM_INFO *info, fim_stream_list *list,
+                                size_t *capacity) {
+    size_t length = info->StreamNameLength / sizeof(wchar_t);
+    const wchar_t *wide = info->StreamName;
+    if (length < 1 + STREAM_SUFFIX_LENGTH || wide[0] != L':' ||
+        wmemcmp(wide + length - STREAM_SUFFIX_LENGTH, stream_suffix, STREAM_SUFFIX_LENGTH) != 0) {
+        return FIM_ERR_IO; /* of a type that FIM does not know */
+    }
+    if (length == 1 + STREAM_SUFFIX_LENGTH) {
+        return FIM_OK;
+    }
+    if (list->count == *capacity) {
+        size_t grown = *capacity == 0 ? 4 : *capacity * 2;
+        fim_stream_info *items = realloc(list->items, grown * sizeof *items);
+        if (items == NULL) {
+            return FIM_ERR_NO_MEMORY;
+        }
+        list->items = items;
+        *capacity = grown;
+    }
+    char *name;
+    fim_status status = from_wide(wide + 1, length - 1 - STREAM_SUFFIX_LENGTH, &name);
+    if (status == FIM_OK) {
+        list->items[list->count++] =
+            (fim_stream_info){.name = name, .size = (uint64_t)info->StreamSize.QuadPart};
+    }
+    return status;
+}
+
+static int compare_streams(const void *left, const void *right) {
+    return strcmp(((const fim_stream_info *)left)->name, ((const fim_stream_info *)right)->name);
+}
+
+fim_status fim_fs_list_streams(const fim_node *node, fim_stream_list *list) {
+    *list = (fim_stream_list){0};
+    unsigned char *data;
+    fim_status status = query_streams((HANDLE)node->handle, &data, &list->supported);
+    size_t capacity = 0;
+    for (const unsigned char *position = data; status == FIM_OK && position != NULL;) {
+        const FILE_STREAM_INFO *info = (const FILE_STREAM_INFO *)position;
+        status = append_stream(info, list, &capacity);
+        position = info->NextEntryOffset == 0 ? NULL : position + info->NextEntryOffset;
+    }
+    free(data);
+    if (status != FIM_OK) {
+        fim_fs_stream_list_free(list);
+        return status;
+    }
+    if (list->count > 1) {
+        qsort(list->items, list->count, sizeof *list->items, compare_streams);
+    }
+    return FIM_OK;
+}
+
+void fim_fs_stream_list_free(fim_stream_list *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].name);
+    }
+    free(list->items);
+    *list = (fim_stream_list){0};
+}
+
+/* Opens a stream whose name is complete. */
+static fim_status open_stream(const fim_node *node, const wchar_t *name, fim_node *stream) {
+    HANDLE parent = (HANDLE)node->handle;
+    size_t length = wcslen(name);
+    /* As in open_content: only a cloud placeholder is a reparse point here. */
+    bool follow = (node->metadata.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    HANDLE handle;
+    fim_status status = open_child(parent, name, length, OPEN_FILE, follow, &handle);
+    if (status == FIM_ERR_IN_USE) {
+        stream->writers_allowed = true;
+        status = open_child(parent, name, length, OPEN_FILE_SHARED, follow, &handle);
+    }
+    if (status != FIM_OK) {
+        return status;
+    }
+    status = read_metadata(handle, &stream->metadata);
+    if (status != FIM_OK) {
+        (void)CloseHandle(handle); /* nothing was read; the first error is the useful one */
+        return status;
+    }
+    stream->handle = (intptr_t)handle;
+    stream->is_open = true;
+    return FIM_OK;
+}
+
+fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream) {
+    *stream =
+        (fim_node){.handle = (intptr_t)INVALID_HANDLE_VALUE, .was_offline = node->was_offline};
+    wchar_t *wide;
+    size_t length;
+    fim_status status = to_wide(name, &wide, &length);
+    if (status != FIM_OK) {
+        return status;
+    }
+    wchar_t *full = calloc(length + STREAM_SUFFIX_LENGTH + 2, sizeof *full);
+    if (full == NULL) {
+        status = FIM_ERR_NO_MEMORY;
+    } else {
+        full[0] = L':';
+        memcpy(full + 1, wide, length * sizeof *full);
+        memcpy(full + 1 + length, stream_suffix, sizeof stream_suffix);
+        status = open_stream(node, full, stream);
+    }
+    free(full);
+    free(wide);
+    return status;
+}
+
+typedef struct {
+    union { /* for the alignment */
+        TOKEN_USER user;
+        BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } info;
+} current_user;
+
+static fim_status get_current_user(current_user *user) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return status_from_win32(GetLastError());
+    }
+    DWORD size;
+    fim_status status = GetTokenInformation(token, TokenUser, &user->info, sizeof user->info, &size)
+                            ? FIM_OK
+                            : status_from_win32(GetLastError());
+    (void)CloseHandle(token);
+    return status;
+}
+
+/* Everything that lets an account read the file, or give itself permission to do so. */
+#define READ_RIGHTS                                                                                \
+    (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED | WRITE_DAC | WRITE_OWNER)
+
+/* The current user, the owner of the file, the system and its administrators. Administrators can
+ * take any file anyway. */
+static bool may_read_secrets(PSID sid, PSID user, PSID owner) {
+    return EqualSid(sid, user) || (owner != NULL && EqualSid(sid, owner)) ||
+           IsWellKnownSid(sid, WinCreatorOwnerRightsSid) ||
+           IsWellKnownSid(sid, WinLocalSystemSid) ||
+           IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+}
+
+static fim_status check_access_list(PACL list, PSID user, PSID owner) {
+    if (list == NULL) { /* everyone can do everything */
+        return FIM_ERR_KEY_EXPOSED;
+    }
+    for (DWORD i = 0; i < list->AceCount; i++) {
+        void *entry;
+        if (!GetAce(list, i, &entry)) {
+            return status_from_win32(GetLastError());
+        }
+        const ACE_HEADER *header = entry;
+        if ((header->AceFlags & INHERIT_ONLY_ACE) != 0 ||
+            header->AceType == ACCESS_DENIED_ACE_TYPE) {
+            continue;
+        }
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { /* who it is for is not certain */
+            return FIM_ERR_KEY_EXPOSED;
+        }
+        ACCESS_ALLOWED_ACE *allowed = entry;
+        if ((allowed->Mask & READ_RIGHTS) != 0 &&
+            !may_read_secrets((PSID)&allowed->SidStart, user, owner)) {
+            return FIM_ERR_KEY_EXPOSED;
+        }
+    }
+    return FIM_OK;
+}
+
+fim_status fim_fs_check_private(const fim_node *node) {
+    current_user user;
+    fim_status status = get_current_user(&user);
+    if (status != FIM_OK) {
+        return status;
+    }
+    /* The handle for the content does not give access to the list. An empty name opens the same
+     * object again. */
+    HANDLE handle;
+    status = open_child((HANDLE)node->handle, L"", 0, OPEN_OWNER, false, &handle);
+    if (status != FIM_OK) {
+        return status;
+    }
+    PSID owner = NULL;
+    PACL list = NULL;
+    PSECURITY_DESCRIPTOR security = NULL;
+    DWORD error = GetSecurityInfo(handle, SE_FILE_OBJECT,
+                                  OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner,
+                                  NULL, &list, NULL, &security);
+    (void)CloseHandle(handle); /* only looked at, so nothing can be lost */
+    if (error != ERROR_SUCCESS) {
+        return status_from_win32(error);
+    }
+    status = check_access_list(list, user.info.user.User.Sid, owner);
+    (void)LocalFree(security);
+    return status;
+}
+
 struct fim_output {
     fim_node directory;
     wchar_t *path;      /* of the file, with the long-path prefix */
@@ -793,24 +1036,14 @@ struct fim_output {
  * user is named, because the owner of new files can be the group of administrators.
  */
 static fim_status make_owner_only(PSECURITY_DESCRIPTOR *security) {
-    HANDLE token;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        return status_from_win32(GetLastError());
-    }
-    union { /* for the alignment */
-        TOKEN_USER user;
-        BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    } info;
-    DWORD size;
-    LPWSTR sid = NULL;
-    fim_status status = FIM_OK;
-    if (!GetTokenInformation(token, TokenUser, &info, sizeof info, &size) ||
-        !ConvertSidToStringSidW(info.user.User.Sid, &sid)) {
-        status = status_from_win32(GetLastError());
-    }
-    (void)CloseHandle(token);
+    current_user user;
+    fim_status status = get_current_user(&user);
     if (status != FIM_OK) {
         return status;
+    }
+    LPWSTR sid = NULL;
+    if (!ConvertSidToStringSidW(user.info.user.User.Sid, &sid)) {
+        return status_from_win32(GetLastError());
     }
     wchar_t text[FIM_SID_TEXT_SIZE + 32];
     (void)swprintf(text, sizeof text / sizeof text[0], L"D:P(A;;FA;;;%ls)", sid);
@@ -928,14 +1161,15 @@ static fim_status open_output_directory(const char *path, fim_output *output) {
     return status;
 }
 
-fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output) {
+fim_status fim_output_open(const char *path, bool replace, fim_output_access access,
+                           fim_output **output) {
     *output = NULL;
     fim_output *result = calloc(1, sizeof *result);
     if (result == NULL) {
         return FIM_ERR_NO_MEMORY;
     }
     result->replace = replace;
-    fim_status status = owner_only ? make_owner_only(&result->security) : FIM_OK;
+    fim_status status = access == FIM_OUTPUT_PRIVATE ? make_owner_only(&result->security) : FIM_OK;
     if (status == FIM_OK) {
         status = open_output_directory(path, result);
     }
@@ -1136,6 +1370,123 @@ bool fim_fs_is_terminal(FILE *stream) {
 
 bool fim_fs_has_environment(const char *name) {
     return GetEnvironmentVariableA(name, NULL, 0) > 1; /* with the terminator */
+}
+
+fim_status fim_fs_environment(const char *name, char **value) {
+    *value = NULL;
+    wchar_t *wide_name;
+    size_t length;
+    fim_status status = to_wide(name, &wide_name, &length);
+    if (status != FIM_OK) {
+        return status;
+    }
+    DWORD capacity = GetEnvironmentVariableW(wide_name, NULL, 0);
+    wchar_t *wide = NULL;
+    if (capacity == 0) {
+        status = FIM_ERR_NOT_FOUND;
+    } else {
+        wide = calloc(capacity, sizeof *wide);
+        status = wide == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    }
+    if (status == FIM_OK) {
+        DWORD count = GetEnvironmentVariableW(wide_name, wide, capacity);
+        /* An empty value also gives 0. It cannot grow, because FIM never changes it. */
+        status = count < capacity ? from_wide(wide, count, value) : FIM_ERR_IO;
+        fim_secret_clear(wide, capacity * sizeof *wide);
+    }
+    free(wide);
+    free(wide_name);
+    return status;
+}
+
+static bool print_console(HANDLE console, const wchar_t *text) {
+    DWORD written;
+    return WriteConsoleW(console, text, (DWORD)wcslen(text), &written, NULL);
+}
+
+/* Reads a line of at most capacity bytes of UTF-8, including its terminator. */
+static fim_status read_console_line(HANDLE input, char *buffer, size_t capacity, size_t *size) {
+    wchar_t line[2048];
+    DWORD count = 0;
+    fim_status status = FIM_OK;
+    if (!ReadConsoleW(input, line, sizeof line / sizeof line[0], &count, NULL)) {
+        status = GetLastError() == ERROR_OPERATION_ABORTED ? FIM_ERR_INTERRUPTED : FIM_ERR_IO;
+    } else if (count == 0) { /* Ctrl-C; its handler runs in another thread */
+        status = FIM_ERR_INTERRUPTED;
+    } else if (line[count - 1] != L'\n') {
+        (void)FlushConsoleInputBuffer(input);
+        status = FIM_ERR_TOO_LARGE;
+    }
+    if (status == FIM_OK) {
+        count--;
+        count -= count > 0 && line[count - 1] == L'\r' ? 1 : 0;
+    }
+    if (status == FIM_OK && count > 0) {
+        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line, (int)count, buffer,
+                                        (int)capacity - 1, NULL, NULL);
+        if (bytes > 0) {
+            *size = (size_t)bytes;
+        } else {
+            status = GetLastError() == ERROR_INSUFFICIENT_BUFFER ? FIM_ERR_TOO_LARGE
+                                                                 : FIM_ERR_NAME_ENCODING;
+        }
+    }
+    buffer[*size] = '\0';
+    fim_secret_clear(line, sizeof line);
+    return status;
+}
+
+static fim_status ask_console(HANDLE input, HANDLE output, const wchar_t *prompt, char *buffer,
+                              size_t capacity, size_t *size) {
+    DWORD before;
+    if (!GetConsoleMode(input, &before)) {
+        return FIM_ERR_IO;
+    }
+    DWORD silent =
+        (before & ~(DWORD)ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
+    if (!SetConsoleMode(input, silent)) {
+        return FIM_ERR_IO;
+    }
+    fim_status status = print_console(output, prompt)
+                            ? read_console_line(input, buffer, capacity, size)
+                            : FIM_ERR_IO;
+    if (!SetConsoleMode(input, before) && status == FIM_OK) {
+        status = FIM_ERR_IO;
+    }
+    (void)print_console(output, L"\r\n"); /* only for looks, like the line end not shown */
+    return status;
+}
+
+fim_status fim_fs_read_secret(const char *prompt, char *buffer, size_t capacity, size_t *size) {
+    *size = 0;
+    wchar_t *wide;
+    size_t length;
+    fim_status status = to_wide(prompt, &wide, &length);
+    if (status != FIM_OK) {
+        return status;
+    }
+    /* Named like this, they are the console even if the standard streams are not. */
+    HANDLE input = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (input == INVALID_HANDLE_VALUE || output == INVALID_HANDLE_VALUE) {
+        status = FIM_ERR_NOT_FOUND;
+    } else {
+        status = ask_console(input, output, wide, buffer, capacity, size);
+    }
+    if (input != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(input);
+    }
+    if (output != INVALID_HANDLE_VALUE) {
+        (void)CloseHandle(output);
+    }
+    free(wide);
+    if (status != FIM_OK) {
+        fim_secret_clear(buffer, capacity);
+        *size = 0;
+    }
+    return status;
 }
 
 fim_status fim_fs_set_binary_stdout(void) {

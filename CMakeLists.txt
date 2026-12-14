@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(fim VERSION 0.4.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
+project(fim VERSION 0.5.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
 
 option(FIM_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (on MSVC only the first)" OFF)
 option(FIM_FUZZ "Build the fuzz targets with libFuzzer (needs Clang)" OFF)
@@ -69,18 +69,23 @@ add_library(fim_core STATIC
   src/baseline/json.c
   src/baseline/read.c
   src/baseline/record.c
+  src/baseline/signature.c
   src/baseline/write.c
   src/cli/args.c
   src/cli/baseline_file.c
+  src/cli/cmd_check_sig.c
   src/cli/cmd_diff.c
   src/cli/cmd_export.c
   src/cli/cmd_hash.c
   src/cli/cmd_info.c
   src/cli/cmd_init.c
+  src/cli/cmd_keygen.c
   src/cli/cmd_scan.c
+  src/cli/cmd_sign.c
   src/cli/cmd_verify.c
   src/cli/commands.c
   src/cli/output.c
+  src/cli/passphrase.c
   src/cli/report_file.c
   src/cli/terminal.c
   src/core/clock.c
@@ -95,6 +100,7 @@ add_library(fim_core STATIC
   src/crypto/base64.c
   src/crypto/digest.c
   src/crypto/random.c
+  src/crypto/sign.c
   src/reporting/buffer.c
   src/reporting/csv.c
   src/reporting/report.c

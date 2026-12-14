@@ -90,6 +90,18 @@ static fim_entry copy_entry(const object *from) {
         entry.xattrs[i].name = copy(from->entry.xattrs[i].name);
         entry.xattrs[i].value = copy(from->entry.xattrs[i].value);
     }
+    entry.streams = NULL;
+    if (entry.stream_count > 0) {
+        entry.streams = calloc(entry.stream_count, sizeof *entry.streams);
+        if (entry.streams == NULL) {
+            exit(1);
+        }
+    }
+    for (size_t i = 0; i < entry.stream_count; i++) {
+        entry.streams[i].name = copy(from->entry.streams[i].name);
+        entry.streams[i].size = from->entry.streams[i].size;
+        entry.streams[i].hash = copy(from->entry.streams[i].hash);
+    }
     return entry;
 }
 
@@ -99,6 +111,7 @@ static fim_status record(void *context, bool read_content, fim_entry *entry) {
     if (!read_content) {
         free(entry->hash);
         entry->hash = NULL;
+        fim_entry_free_streams(entry);
     }
     return FIM_OK;
 }
@@ -294,13 +307,62 @@ static void test_error_metadata(void) {
     check(&before, &after, "META x: mode; error in the baseline: permission denied\n", 3);
 }
 
-/* Such a baseline is from a later version. What is not compared must not look like a success. */
 static void test_streams(void) {
-    fim_entry a = FILE_OK(hash_a);
-    a.has_streams = true;
-    const fim_entry now = FILE_OK(hash_a);
-    check(&a, &now, "", 3);
-    CHECK(!totals.differences);
+    char a[] = "a";
+    char b[] = "b";
+    char c[] = "c";
+    fim_stream first[] = {{a, 1, hash_a}, {b, 2, hash_a}};
+    fim_stream second[] = {{b, 2, hash_b}, {c, 3, hash_a}};
+    fim_stream grown[] = {{a, 5, hash_b}, {b, 2, hash_a}};
+    fim_entry old = FILE_OK(hash_a);
+    old.has_streams = true;
+    old.streams = first;
+    old.stream_count = 2;
+    fim_entry now = old;
+    check(&old, &now, "", 0);
+    now.streams = grown;
+    check(&old, &now, "MOD x: stream changed: a, 1 -> 5 bytes\n", 1);
+    now.streams = second;
+    check(&old, &now,
+          "MOD x: stream removed: a, 1 bytes; stream changed: b, 2 -> 2 bytes; "
+          "stream added: c, 3 bytes\n",
+          1);
+    now.streams = first;
+    now.stream_count = 1;
+    now.hash = hash_b;
+    now.mtime_ns = 9;
+    check(&old, &now, "MOD x: content; stream removed: b, 2 bytes\n", 1);
+    now.stream_count = 0;
+    now.hash = hash_a;
+    now.mtime_ns = old.mtime_ns;
+    check(&old, &now, "MOD x: stream removed: a, 1 bytes; stream removed: b, 2 bytes\n", 1);
+    check(&now, &old, "MOD x: stream added: a, 1 bytes; stream added: b, 2 bytes\n", 1);
+
+    /* Nobody looked on the other side. That must not look like a success, or like a difference. */
+    const fim_entry without = FILE_OK(hash_a);
+    check(&old, &without, "", 3);
+    CHECK(!totals.differences && totals.streams_not_compared == 1);
+    check(&without, &old, "", 3);
+    check(&now, &without, "", 3);
+    const fim_entry changed = FILE_OK(hash_b);
+    check(&old, &changed, "MOD x\n", 3);
+
+    /* A directory is asked for its streams. */
+    fim_entry directory = DIRECTORY;
+    directory.has_streams = true;
+    fim_entry hiding = directory;
+    hiding.streams = first;
+    hiding.stream_count = 1;
+    check(&directory, &hiding, "MOD x: stream added: a, 1 bytes\n", 1);
+    CHECK(content_was_read);
+
+    /* Found by the main content, as for any rename. */
+    object before = {.path = "old", .entry = old};
+    object after = {.path = "new", .entry = now};
+    before.entry.has_size = after.entry.has_size = true;
+    before.entry.size = after.entry.size = 7;
+    compare(&before, 1, &after, 1);
+    CHECK_STR(output, "REN old -> new: stream removed: a, 1 bytes; stream removed: b, 2 bytes\n");
 }
 
 static void test_xattrs(void) {

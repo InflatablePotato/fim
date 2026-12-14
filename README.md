@@ -4,8 +4,8 @@ An on-demand command-line tool for Linux, Windows and macOS that hashes files, r
 and reports changes against them. FIM never modifies the files it
 reads. The full design is in [docs/SPEC.md](docs/SPEC.md).
 
-**Status:** Milestone 4 of 6. FIM can hash and verify files, create, compare and export baselines, scan
-for changes and write reports. Baselines cannot be signed yet, so keep them where an attacker cannot change them.
+**Status:** Milestone 5 of 6. FIM can hash and verify files, create, sign, compare and export baselines, scan
+for changes and write reports. Nobody outside the project has reviewed the signing code yet.
 
 ## Usage
 
@@ -18,6 +18,9 @@ fim verify [options] --checksum-file <file>
 fim diff [options] [--] <old baseline> <new baseline>
 fim info [options] <baseline>
 fim export [options] <baseline|report>
+fim keygen [options] --out <private key>
+fim sign [options] --key <private key> <baseline>
+fim check-sig --pubkey <public key> <baseline>
 fim algorithms
 fim --version
 fim --help
@@ -65,7 +68,7 @@ Digest:    sha256:9f2c6b1e4d...
 ### Windows: files are locked while they are hashed
 
 While `fim hash`, `fim init` or `fim scan` is hashing a file on Windows, **no other program can write
-to, rename or delete that file**. The attempt fails with a sharing violation. Each file is released as
+to, rename or delete that file or its alternate data streams**. The attempt fails with a sharing violation. Each file is released as
 soon as it has been hashed, but for a very large file that can take minutes.
 
 Some programs do not try again and report an error instead. Exclude files that they write all the time,
@@ -96,7 +99,7 @@ Result: DIFFERENCES FOUND (exit 1)
 
 `fim init` takes the same options as `fim hash`, `--output` (required) and `--force`, which replaces an
 existing file. The baseline is written completely or not at all, even if you press Ctrl-C. If it is
-inside the directory that it describes, `fim init` excludes it and its future signature
+inside the directory that it describes, `fim init` excludes it and its signature
 (`<baseline>.sig`), and lists both under "Exclusions". This applies only while they are regular files;
 a directory or link in their place is scanned like everything else.
 
@@ -113,10 +116,11 @@ then not change the baseline as well, and two baselines can be compared without 
 | `-e`, `--exclude <pattern>` | Skip more paths; if any path matches, the scan exits 3 |
 | `--exclude-icase` | Ignore the case of ASCII letters in those patterns |
 | `-a`, `--algorithm <name>` | Fail unless the baseline uses this algorithm |
+| `--pubkey`, `--expect-id`, `--not-before` | See [Signatures](#signatures) |
 
 | Label | Meaning |
 | --- | --- |
-| `[MOD]` | The content, the type or the text of a link is different |
+| `[MOD]` | The content, the type or the text of a link is different. On Windows also: an alternate data stream was added, removed or changed, which is then named |
 | `[META]` | Only metadata is different; the fields are listed. Also for a file that could be read neither now nor when the baseline was made, and then the scan exits 3 |
 | `[NEW]` | Not in the baseline. With "no baseline digest": the file can be read now, but could not be when the baseline was made, so its content has never been verified; metadata that changed is listed |
 | `[DEL]` | In the baseline, and certainly gone. If it was an error in the baseline, that is shown too, and the scan exits 3 |
@@ -133,6 +137,9 @@ then not change the baseline as well, and two baselines can be compared without 
 - On Linux, FIM also records file capabilities, such as `cap_net_raw+ep` on `ping`. A change is `[META]`.
   If the baseline and the scan did not collect the same attributes, the summary says so and the scan
   exits 3.
+- On Windows, FIM also records the alternate data streams of files and directories, because programs can be
+  hidden there: `[MOD]  setup.exe (stream added: payload.exe, 73728 bytes)`. A baseline made by a version before
+  0.5 does not have them. A scan then says that they were not compared and exits 3, until you make a new baseline.
 - "No baseline digest" counts the files that the baseline lists without knowing their content. Check it
   even if the exit code is 0. `fim info` shows it too.
 - The baseline is a JSON file, described in section 6 of the [specification](docs/SPEC.md). It lists
@@ -140,6 +147,33 @@ then not change the baseline as well, and two baselines can be compared without 
 - A baseline that FIM does not fully understand is rejected with exit code 4.
 - A network path recorded in a baseline, or a baseline from another operating system, is used only with
   `--target`.
+
+### Signatures
+
+```
+$ fim keygen --out signing.key
+$ fim sign etc.fim --key signing.key
+$ fim scan -b etc.fim --pubkey signing.pub
+...
+Signature:   valid (key a1b2c3d4)
+```
+
+Someone who can change a baseline can hide changes to files. A signature prevents that, **but only if you pass
+`--pubkey`**. FIM then requires a valid signature by that key, and otherwise exits 5 without any results. Without
+`--pubkey`, it only warns that there is a signature that it did not check.
+
+| Option | Meaning |
+| --- | --- |
+| `--pubkey <file>` | For `scan`, `diff`, `info` and `check-sig`: require a valid signature by this key |
+| `--expect-id <id>` | For `scan` and `info`: accept only this baseline, so that nobody can put back an older one |
+| `--not-before <date>` | For `scan` and `info`: accept no older baseline. `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ`, in UTC |
+| `--passphrase-file <file>`, `--passphrase-env <name>` | For `keygen` and `sign`: where to read the passphrase, instead of the terminal |
+| `--no-passphrase` | For `keygen`: do not encrypt the private key |
+
+On Linux and macOS, everyone can read the public key and the signature, but only you the private key and the baseline.
+Keep the private key on another computer. FIM refuses to read it if other users can. [docs/security.md](docs/security.md)
+explains how to work with keys, and [docs/threat-model.md](docs/threat-model.md) what signatures do and do not protect
+against.
 
 ### Verifying files
 
@@ -173,7 +207,7 @@ fields, FIM says which and exits 3. A file that only one of them could contain i
 | --- | --- |
 | `-f`, `--format <name>` | `text` (default) or `json`, for every command that reads or compares something; `csv` for `fim export` |
 | `--report <file>` | For `scan` and `diff`: also write the differences to a JSON file that only you can read |
-| `--force` | Replace an existing report or output file. The baseline that is being read is never replaced |
+| `--force` | Replace an existing report or output file. The baseline that is being read, its signature and the key are never replaced |
 | `-q`, `--quiet` | No header, counts, verified files or progress. Results, exclusions and the reasons for exit code 3 are always shown |
 | `-v`, `--verbose` | For `scan` and `diff`: also list unchanged files as `[OK]` |
 | `--no-color` | No colours. FIM also uses none if the output is not a terminal or `NO_COLOR` is set |
@@ -212,7 +246,8 @@ supported, and malformed patterns are rejected. Quote patterns so that the shell
 | 1 | `scan` or `diff` found differences, or a file did not match in `verify` |
 | 2 | Invalid arguments, or the output file exists |
 | 3 | Something could not be read, changed while being hashed or was not compared, or output failed. Differences can have been found as well |
-| 4 | The baseline, report or checksum file cannot be read or is not valid |
+| 4 | The baseline, report or checksum file cannot be read or is not valid, or is not the one that `--expect-id` or `--not-before` allows |
+| 5 | With `--pubkey`: the signature is missing or does not vouch for the baseline. For `sign`: the passphrase is wrong |
 
 If several apply, the highest number is used.
 
@@ -227,7 +262,9 @@ excludes, and placeholders and pseudo-files that were already skipped when it wa
   memory mapping.
 - A file whose content is not as long as its reported size is always `[CHG]`, unless that size is 0.
 - The scanned directory itself has no entry in the baseline, so a change to its own permissions is not
-  reported. The modification times of directories are recorded but not compared.
+  reported, and neither is one to its own alternate data streams. The modification times of directories are
+  recorded but not compared.
+- `fim hash` and `fim verify` read only the main content of a file, not its alternate data streams.
 - A filesystem boundary is recognised by its device number, so a bind mount of the same filesystem is
   entered. The boundary applies to directories: single files mounted from elsewhere are hashed.
 - On macOS, reading a file that exists only in iCloud can make the system download it.
@@ -254,7 +291,7 @@ ctest --preset debug --output-on-failure
 The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer. MSVC has only the first,
 and needs the "C++ AddressSanitizer" component of Visual Studio. Use `release` for an optimised build.
 
-The parsers of baselines, checksum files and reports also have libFuzzer targets, which need Clang:
+The parsers of baselines, checksum files, reports and signatures also have libFuzzer targets, which need Clang:
 
 ```
 cmake --preset fuzz
@@ -263,7 +300,7 @@ mkdir -p build/corpus
 build/fuzz/tests/fuzz_baseline -dict=tests/fuzz/baseline.dict build/corpus tests/fuzz/corpus/baseline
 ```
 
-The others are `fuzz_checksums` and `fuzz_reports`, with directories and dictionaries of the same names.
+The others are `fuzz_checksums`, `fuzz_reports` and `fuzz_signature`, with directories and dictionaries of the same names.
 
 On Linux, two tests run `setcap` and `mount` through `sudo`. They are skipped unless you set
 `FIM_TEST_SUDO=1` and `sudo` needs no password.

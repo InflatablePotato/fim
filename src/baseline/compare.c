@@ -122,8 +122,7 @@ fim_status fim_compare_new(const fim_compare_options *options, fim_comparison **
     c->options = *options;
     /* What cannot be compared must not look like a full check. */
     c->totals.xattr_names_differ = !same_xattr_names(options);
-    c->totals.incomplete = options->incomplete || c->totals.xattr_names_differ ||
-                           options->baseline->counts.with_streams > 0;
+    c->totals.incomplete = options->incomplete || c->totals.xattr_names_differ;
     fim_status status = collect_sizes(c);
     if (status == FIM_OK && options->pattern_count > 0) {
         c->patterns = calloc(options->pattern_count, sizeof *c->patterns);
@@ -440,10 +439,54 @@ static void compare_metadata(const fim_comparison *c, const fim_entry *old, cons
     }
 }
 
+/* Names what happened to one stream. One of the two can be NULL. */
+static fim_status add_stream_change(fim_stream_changes *changes, const fim_stream *old,
+                                    const fim_stream *now) {
+    fim_stream_change change = {.name = old != NULL ? old->name : now->name,
+                                .kind = FIM_STREAM_CHANGED,
+                                .old_size = old != NULL ? old->size : 0,
+                                .new_size = now != NULL ? now->size : 0};
+    if (old == NULL) {
+        change.kind = FIM_STREAM_ADDED;
+    } else if (now == NULL) {
+        change.kind = FIM_STREAM_REMOVED;
+    }
+    return fim_stream_changes_add(changes, &change);
+}
+
+/*
+ * Compares the alternate data streams, which are content. If only one side has the field, nobody
+ * looked on the other, and what is not compared must not look like a full check.
+ */
+static void compare_streams(fim_comparison *c, const fim_entry *old, const fim_entry *now,
+                            fim_stream_changes *changes, field_list *list) {
+    if (old->has_streams != now->has_streams) {
+        c->totals.streams_not_compared++;
+        c->totals.incomplete = true;
+        return;
+    }
+    size_t i = 0;
+    size_t j = 0;
+    while (list->status == FIM_OK && (i < old->stream_count || j < now->stream_count)) {
+        const fim_stream *a = i < old->stream_count ? &old->streams[i] : NULL;
+        const fim_stream *b = j < now->stream_count ? &now->streams[j] : NULL;
+        int order = a == NULL ? 1 : b == NULL ? -1 : strcmp(a->name, b->name);
+        i += order <= 0 ? 1 : 0;
+        j += order >= 0 ? 1 : 0;
+        bool same = order == 0 && a->size == b->size &&
+                    (c->options.ignore_content || strcmp(a->hash, b->hash) == 0);
+        if (!same) {
+            list->status = add_stream_change(changes, order <= 0 ? a : NULL, order >= 0 ? b : NULL);
+        }
+    }
+    add_field(list, changes->count > 0, "streams");
+}
+
 static fim_status report_fields(fim_comparison *c, const char *path, fim_finding finding,
                                 field_list *list) {
     if (list->status != FIM_OK) {
         fim_text_list_free(&list->fields);
+        fim_finding_free(&finding);
         return list->status;
     }
     finding.fields = list->fields;
@@ -465,8 +508,10 @@ static fim_status compare_entries(fim_comparison *c, const fim_entry *old, const
     } else if (old->type == FIM_TYPE_SYMLINK) {
         add_field(&list, !same_text(old->link_target, now->link_target), "link_target");
     }
+    fim_finding modified = {.result = FIM_RESULT_MODIFIED};
+    compare_streams(c, old, now, &modified.streams, &list);
     if (list.status != FIM_OK || list.fields.count > 0) {
-        return report_fields(c, old->path, (fim_finding){.result = FIM_RESULT_MODIFIED}, &list);
+        return report_fields(c, old->path, modified, &list);
     }
     compare_metadata(c, old, now, &list);
     fim_result result = list.fields.count == 0 ? FIM_RESULT_OK : FIM_RESULT_METADATA;
@@ -616,8 +661,10 @@ fim_status fim_compare_next(fim_comparison *c, const fim_compare_object *object)
     /* Also reads a file without a baseline digest, to find out whether it can be read now. */
     bool for_rename = old == NULL && may_be_renamed(c, object);
     bool read_content =
-        for_rename || (old != NULL && object->type == FIM_TYPE_REGULAR &&
-                       (old->status != FIM_ENTRY_OK || old->type == FIM_TYPE_REGULAR));
+        for_rename ||
+        (old != NULL && (object->type == FIM_TYPE_DIRECTORY ||
+                         (object->type == FIM_TYPE_REGULAR &&
+                          (old->status != FIM_ENTRY_OK || old->type == FIM_TYPE_REGULAR))));
     fim_entry now;
     status = object->record(object->context, read_content, &now);
     if (status != FIM_OK) {
@@ -777,9 +824,12 @@ static fim_status merge_rename(fim_comparison *c, const deleted_file *deleted,
         return status; /* these always stay two findings, spec section 6.1 */
     }
     field_list list = {.status = FIM_OK};
+    fim_stream_changes streams = {0};
+    compare_streams(c, deleted->old, &created->now, &streams, &list);
     compare_metadata(c, deleted->old, &created->now, &list);
     if (list.status != FIM_OK) {
         fim_text_list_free(&list.fields);
+        fim_stream_changes_free(&streams);
         return list.status;
     }
     fim_finding *gone = &c->findings.items[deleted->finding];
@@ -787,6 +837,7 @@ static fim_status merge_rename(fim_comparison *c, const deleted_file *deleted,
     renamed->result = FIM_RESULT_RENAMED;
     renamed->old_path = gone->path;
     renamed->fields = list.fields;
+    renamed->streams = streams;
     gone->path = NULL;
     c->totals.results[FIM_RESULT_DELETED]--;
     c->totals.results[FIM_RESULT_NEW]--;

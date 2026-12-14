@@ -161,10 +161,20 @@ fim_status fim_baseline_append(fim_baseline *baseline, fim_entry *entry) {
         break;
     }
     counts->hashed += entry->hash != NULL ? 1 : 0;
-    counts->with_streams += entry->has_streams ? 1 : 0;
     baseline->entries[baseline->entry_count++] = *entry;
     *entry = (fim_entry){0};
     return FIM_OK;
+}
+
+void fim_entry_free_streams(fim_entry *entry) {
+    for (size_t i = 0; i < entry->stream_count; i++) {
+        free(entry->streams[i].name);
+        free(entry->streams[i].hash);
+    }
+    free(entry->streams);
+    entry->streams = NULL;
+    entry->stream_count = 0;
+    entry->has_streams = false;
 }
 
 void fim_entry_free(fim_entry *entry) {
@@ -177,6 +187,7 @@ void fim_entry_free(fim_entry *entry) {
         free(entry->xattrs[i].value);
     }
     free(entry->xattrs);
+    fim_entry_free_streams(entry);
     *entry = (fim_entry){0};
 }
 
@@ -191,6 +202,8 @@ fim_status fim_entry_copy(const fim_entry *entry, fim_entry *copy) {
     copy->path = copy->owner_sid = copy->link_target = copy->hash = NULL;
     copy->xattrs = NULL;
     copy->xattr_count = 0;
+    copy->streams = NULL;
+    copy->stream_count = 0;
     fim_status status = copy_optional(entry->path, &copy->path);
     if (status == FIM_OK) {
         status = copy_optional(entry->owner_sid, &copy->owner_sid);
@@ -210,6 +223,18 @@ fim_status fim_entry_copy(const fim_entry *entry, fim_entry *copy) {
         status = copy_optional(entry->xattrs[i].name, &xattr->name);
         if (status == FIM_OK) {
             status = copy_optional(entry->xattrs[i].value, &xattr->value);
+        }
+    }
+    if (status == FIM_OK && entry->stream_count > 0) {
+        copy->streams = calloc(entry->stream_count, sizeof *copy->streams);
+        status = copy->streams == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    }
+    for (size_t i = 0; status == FIM_OK && i < entry->stream_count; i++) {
+        fim_stream *stream = &copy->streams[copy->stream_count++];
+        stream->size = entry->streams[i].size;
+        status = copy_optional(entry->streams[i].name, &stream->name);
+        if (status == FIM_OK) {
+            status = copy_optional(entry->streams[i].hash, &stream->hash);
         }
     }
     if (status != FIM_OK) {

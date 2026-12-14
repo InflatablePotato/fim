@@ -1,6 +1,7 @@
 #include "crypto/random.h"
 
 #include <limits.h>
+#include <string.h>
 
 #include <openssl/rand.h>
 
@@ -30,4 +31,18 @@ fim_status fim_random_uuid(char text[FIM_UUID_TEXT_SIZE]) {
     }
     text[pos] = '\0';
     return FIM_OK;
+}
+
+bool fim_uuid_text_is_valid(const char *text) {
+    static const char form[] = "00000000-0000-0000-0000-000000000000";
+    if (strlen(text) != sizeof form - 1) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof form - 1; i++) {
+        bool is_hex = (text[i] >= '0' && text[i] <= '9') || (text[i] >= 'a' && text[i] <= 'f');
+        if (form[i] == '-' ? text[i] != '-' : !is_hex) {
+            return false;
+        }
+    }
+    return true;
 }

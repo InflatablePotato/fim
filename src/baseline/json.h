@@ -38,6 +38,9 @@ fim_status fim_json_path(yyjson_val *plain, yyjson_val *base64, bool utf16, char
 fim_status fim_json_shown_path(yyjson_val *plain, yyjson_val *base64, yyjson_val *display,
                                bool utf16, char **path);
 
+/* Gets the name of an alternate data stream, like fim_json_path. */
+fim_status fim_json_stream_name(yyjson_val *plain, yyjson_val *base64, bool utf16, char **name);
+
 /* Gets the options of a baseline. On failure fim_baseline_free still has to be called. */
 fim_status fim_json_options(yyjson_val *object, bool windows, fim_baseline_options *options,
                             fim_baseline_error *error);

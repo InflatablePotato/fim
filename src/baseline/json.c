@@ -6,6 +6,7 @@
 #include "core/clock.h"
 #include "core/exclude.h"
 #include "core/path.h"
+#include "crypto/random.h"
 #include "version.h"
 
 fim_status fim_json_invalid(fim_baseline_error *error, const char *message) {
@@ -53,20 +54,6 @@ const char *fim_json_text(yyjson_val *value) {
 bool fim_json_number(yyjson_val *value, uint64_t max, uint64_t *number) {
     *number = yyjson_get_uint(value);
     return yyjson_is_uint(value) && *number <= max;
-}
-
-static bool is_uuid(const char *text) {
-    static const char form[] = "00000000-0000-0000-0000-000000000000";
-    if (strlen(text) != sizeof form - 1) {
-        return false;
-    }
-    for (size_t i = 0; i < sizeof form - 1; i++) {
-        bool is_hex = (text[i] >= '0' && text[i] <= '9') || (text[i] >= 'a' && text[i] <= 'f');
-        if (form[i] == '-' ? text[i] != '-' : !is_hex) {
-            return false;
-        }
-    }
-    return true;
 }
 
 static bool is_letter(char c) {
@@ -246,6 +233,34 @@ fim_status fim_json_path(yyjson_val *plain, yyjson_val *base64, bool utf16, char
     return plain != NULL ? fim_copy_text(text, path) : fim_path_decode(text, utf16, path);
 }
 
+/* Windows allows 255 UTF-16 units, without the ":" and ":$DATA" around them. */
+static fim_status check_stream_name(const char *name) {
+    if (name[strcspn(name, "/\\:")] != '\0') {
+        return FIM_ERR_INVALID_PATH;
+    }
+    uint16_t *units;
+    size_t count;
+    fim_status status = fim_path_to_utf16(name, &units, &count);
+    if (status == FIM_OK) {
+        free(units);
+        status = count <= 255 ? FIM_OK : FIM_ERR_INVALID_PATH;
+    }
+    return status;
+}
+
+fim_status fim_json_stream_name(yyjson_val *plain, yyjson_val *base64, bool utf16, char **name) {
+    *name = NULL;
+    fim_status status = fim_json_path(plain, base64, utf16, name);
+    if (status == FIM_OK) {
+        status = check_stream_name(*name);
+    }
+    if (status != FIM_OK) {
+        free(*name);
+        *name = NULL;
+    }
+    return status == FIM_OK || status == FIM_ERR_NO_MEMORY ? status : FIM_ERR_INVALID_PATH;
+}
+
 /* The version for people must say what the real name says. */
 static fim_status check_display(const char *path, bool utf16, const char *display) {
     if (display == NULL) {
@@ -283,7 +298,7 @@ fim_status fim_json_identity(const fim_json_identity_values *values, fim_baselin
     const char *platform = fim_json_text(values->platform);
     const char *root = fim_json_text(values->root);
     const char *algorithm = fim_json_text(values->algorithm);
-    if (id == NULL || !is_uuid(id)) {
+    if (id == NULL || !fim_uuid_text_is_valid(id)) {
         return fim_json_invalid(error, "invalid or missing \"id\"");
     }
     if (created == NULL || !fim_time_text_is_valid(created)) {

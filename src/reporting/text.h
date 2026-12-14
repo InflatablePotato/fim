@@ -15,7 +15,11 @@ void fim_text_active_exclusions(fim_buffer *b, const fim_baseline_options *optio
 void fim_text_no_digest(fim_buffer *b, const fim_baseline_counts *counts);
 
 /* Everything that "fim info" shows about a baseline. */
-void fim_text_baseline(fim_buffer *b, const char *file, const fim_baseline *baseline);
+void fim_text_baseline(fim_buffer *b, const char *file, const fim_signature_info *signature,
+                       const fim_baseline *baseline);
+
+/* Whether everything could be read when the baseline was made. */
+void fim_text_complete(fim_buffer *b, const fim_baseline *baseline);
 
 /* What is special about a finding, such as the fields that differ. Often nothing. */
 void fim_text_detail(fim_buffer *b, const fim_finding *finding);

@@ -146,6 +146,37 @@ typedef struct {
 fim_status fim_fs_list(const fim_node *directory, bool follow_symlinks, fim_dir_list *list);
 void fim_fs_list_free(fim_dir_list *list);
 
+typedef struct {
+    char *name; /* without the ":" before and the ":$DATA" after it */
+    uint64_t size;
+} fim_stream_info;
+
+/* The alternate data streams of a file or directory, in ascending order of the bytes of the names.
+ */
+typedef struct {
+    bool supported; /* clear if the system or the filesystem has no streams; then the list is empty
+                     */
+    fim_stream_info *items;
+    size_t count;
+} fim_stream_list;
+
+/* Lists the streams of an open file or directory. On success the caller frees the list. */
+fim_status fim_fs_list_streams(const fim_node *node, fim_stream_list *list);
+void fim_fs_stream_list_free(fim_stream_list *list);
+
+/*
+ * Opens a stream of an open file or directory for reading, relative to its handle. Nobody can write
+ * to the stream while it is open, unless stream->writers_allowed is set. On success the caller
+ * calls fim_fs_close.
+ */
+fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream);
+
+/*
+ * Checks through the handle of an open file that only its owner, the current user and the
+ * administrators of the system can read it, and returns FIM_ERR_KEY_EXPOSED if not.
+ */
+fim_status fim_fs_check_private(const fim_node *node);
+
 /*
  * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
  * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
@@ -154,12 +185,19 @@ void fim_fs_list_free(fim_dir_list *list);
  * If path names an existing file in another spelling, such as "A" for "a" where case does not
  * matter, the file keeps the name that it has.
  *
- * On POSIX only the owner can ever read the file. On Windows it inherits the permissions of the
- * directory, unless owner_only is set.
+ * Nobody but the owner can read the file before it is complete.
  */
 typedef struct fim_output fim_output;
 
-fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output);
+/* Who can read a new file. On Windows, the last two inherit the permissions of the directory. */
+typedef enum {
+    FIM_OUTPUT_PRIVATE,  /* only the owner, on every platform */
+    FIM_OUTPUT_BASELINE, /* on POSIX only the owner */
+    FIM_OUTPUT_PUBLIC    /* on POSIX everyone (mode 644), whatever the umask is */
+} fim_output_access;
+
+fim_status fim_output_open(const char *path, bool replace, fim_output_access access,
+                           fim_output **output);
 
 /* The open directory that will contain the file. */
 const fim_node *fim_output_directory(const fim_output *output);
@@ -197,6 +235,20 @@ bool fim_fs_is_terminal(FILE *stream);
 
 /* Tells whether an environment variable is set and not empty. */
 bool fim_fs_has_environment(const char *name);
+
+/*
+ * Copies the value of an environment variable. Returns FIM_ERR_NOT_FOUND if it is not set. The
+ * caller frees *value.
+ */
+fim_status fim_fs_environment(const char *name, char **value);
+
+/*
+ * Prints prompt on the terminal, wherever the standard streams lead, and reads one line from it
+ * without showing it. The line end is left out. Returns FIM_ERR_NOT_FOUND if there is no terminal,
+ * and FIM_ERR_TOO_LARGE if the line does not fit with its terminator. The terminal is always put
+ * back as it was. On failure the buffer holds nothing secret.
+ */
+fim_status fim_fs_read_secret(const char *prompt, char *buffer, size_t capacity, size_t *size);
 
 /* Stops Windows from changing line ends on standard output, before anything is written to it. */
 fim_status fim_fs_set_binary_stdout(void);

@@ -5,7 +5,8 @@
 #include "reporting/report_json.h"
 #include "reporting/text.h"
 
-static fim_status print_json(const char *file, const fim_baseline *baseline) {
+static fim_status print_json(const char *file, const fim_signature_info *signature,
+                             const fim_baseline *baseline) {
     fim_json_writer w;
     yyjson_mut_val *root;
     yyjson_mut_val *object = NULL;
@@ -15,7 +16,8 @@ static fim_status print_json(const char *file, const fim_baseline *baseline) {
         status = fim_copy_text(file, &copy);
     }
     if (status == FIM_OK) {
-        const fim_report_source source = {.file = copy, .baseline = baseline};
+        const fim_report_source source = {
+            .file = copy, .baseline = baseline, .signature = *signature};
         status = fim_report_add_source(&w, root, "baseline", &source, &object);
     }
     if (status == FIM_OK) {
@@ -34,17 +36,18 @@ static fim_status print_json(const char *file, const fim_baseline *baseline) {
 }
 
 int fim_run_info(const fim_args *args) {
+    fim_signature_info signature;
     fim_baseline baseline;
-    int exit_code = fim_load_baseline(args->baseline, &baseline);
+    int exit_code = fim_load_baseline(args, &signature, &baseline);
     if (exit_code != FIM_EXIT_OK) {
         return exit_code;
     }
     fim_status status;
     if (args->format == FIM_FORMAT_JSON) {
-        status = print_json(args->baseline, &baseline);
+        status = print_json(args->baseline, &signature, &baseline);
     } else {
         fim_buffer text = {0};
-        fim_text_baseline(&text, args->baseline, &baseline);
+        fim_text_baseline(&text, args->baseline, &signature, &baseline);
         status = fim_buffer_print(&text);
     }
     fim_baseline_free(&baseline);

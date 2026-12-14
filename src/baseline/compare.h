@@ -19,7 +19,8 @@
 
 typedef struct {
     uint64_t results[FIM_RESULT_COUNT];
-    uint64_t excluded; /* objects that match the exclusions of the baseline */
+    uint64_t excluded;             /* objects that match the exclusions of the baseline */
+    uint64_t streams_not_compared; /* entries of which only one side has streams */
     bool differences;
     bool xattr_names_differ; /* the baseline and the scan have different lists of attributes */
     bool incomplete;         /* something was not compared that should have been */

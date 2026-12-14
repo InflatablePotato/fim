@@ -51,6 +51,10 @@ class BaselineCases:
         self.assertIn("\nNo baseline digest: ", stdout)
         return stdout
 
+    @staticmethod
+    def not_checked(baseline):
+        return f"{baseline}.sig: warning: the signature was not checked (use --pubkey)"
+
     def load(self, name="base.fim"):
         with open(self.path(name), encoding="utf-8") as file:
             return json.load(file)
@@ -665,7 +669,7 @@ class BaselineCases:
         stdout = self.scan([], 0, baseline=output)
         self.assertIn("\nExcluded by the baseline: 1\n", stdout)
         self.write(output + ".sig", b"signature")
-        stdout = self.scan([], 0, baseline=output)
+        stdout = self.scan([], 0, baseline=output, errors=[self.not_checked(output)])
         self.assertIn("\nExcluded by the baseline: 2\n", stdout)
         os.remove(self.path(output + ".sig"))
 
@@ -723,7 +727,8 @@ class BaselineCases:
         self.check_output_inside("root/base.fim", files=["base.fim", "base.fim.sig"])
         self.write("root/base.fim.sig", b"signature")
         self.deny_reading("root/base.fim.sig")
-        self.scan([], 0, baseline="root/base.fim")
+        errors = [self.not_checked("root/base.fim")]
+        self.scan([], 0, baseline="root/base.fim", errors=errors)
 
     def test_signature_replaces_directory(self):
         self.make_tree()
@@ -734,7 +739,8 @@ class BaselineCases:
         os.rmdir(self.path("root/base.fim.sig"))
         self.write("root/base.fim.sig", b"signature")
         changed = "[MOD]  base.fim.sig (type: directory -> regular)"
-        self.scan([changed], 1, baseline="root/base.fim")
+        errors = [self.not_checked("root/base.fim")]
+        self.scan([changed], 1, baseline="root/base.fim", errors=errors)
 
     def test_output_replaces_link(self):
         """The link is gone when init has finished, so it must not be in the baseline."""
@@ -908,18 +914,131 @@ class BaselineCases:
         self.assertNotIn("xattr", self.entries()["mount/file"])
         self.scan([], 0)
 
+    # Alternate data streams
+
     @unittest.skipUnless(WINDOWS, "only Windows has streams")
-    def test_streams_of_later_versions(self):
-        """They are valid, but this version cannot compare them, so a scan is incomplete."""
+    def test_streams(self):
+        self.make_tree()
+        self.write("root/dir-x:removed", b"gone")
+        self.write("root/dir-x:same", b"same")
+        self.write("root/dir:changed", b"12")
+        self.write("root/empty:vide", b"")
+        self.init()
+        entries = self.entries()
+
+        def stream(name, data):
+            return {"name": name, "size": len(data), "hash": sha256(data)}
+
+        self.assertEqual(
+            entries["dir-x"]["streams"], [stream("removed", b"gone"), stream("same", b"same")]
+        )
+        self.assertEqual(entries["dir"]["streams"], [stream("changed", b"12")])
+        self.assertEqual(entries["empty"]["streams"], [stream("vide", b"")])
+        self.assertEqual(entries["dir/file"]["streams"], [])
+        self.scan([], 0)
+
+        os.remove(self.path("root/dir-x:removed"))
+        self.rewrite_file("root/dir:changed", b"21")
+        self.write("root/dir/file:payload.exe", b"MZ" * 50)
+        self.write("root/empty:new", b"new")
+        results = [
+            "[MOD]  dir (stream changed: changed, 2 -> 2 bytes)",
+            "[MOD]  dir-x (stream removed: removed, 4 bytes)",
+            "[MOD]  dir/file (stream added: payload.exe, 100 bytes)",
+            "[MOD]  empty (stream added: new, 3 bytes)",
+        ]
+        self.scan(results, 1)
+        _, stdout, _ = self.run_fim("scan", "-b", "base.fim", "-f", "json")
+        self.assertEqual(
+            [entry for entry in json.loads(stdout)["entries"] if entry["path"] == "dir/file"],
+            [
+                {
+                    "result": "modified",
+                    "path": "dir/file",
+                    "fields": ["streams"],
+                    "streams": [{"name": "payload.exe", "change": "added", "new_size": 100}],
+                }
+            ],
+        )
+        with open(self.path("root/dir/file"), "r+b") as file:  # "wb" would remove the streams
+            file.write(b"other")
+        results[2] = "[MOD]  dir/file (content; stream added: payload.exe, 100 bytes)"
+        self.scan(results, 1)
+
+    @unittest.skipUnless(WINDOWS, "only Windows has streams")
+    def test_stream_names(self):
+        self.make_tree()
+        for name in ("a;b", "caf\u00e9", "=x", "\ud800"):
+            self.write(f"root/dir-x:{name}", b"x")
+        self.init()
+        streams = self.entries()["dir-x"]["streams"]
+        self.assertEqual([s.get("name") for s in streams], ["=x", "a;b", "caf\u00e9", None])
+        self.assertEqual(base64.b64decode(streams[3]["name_b64"]), b"\x00\xd8")
+        self.scan([], 0)
+
+    @unittest.skipUnless(WINDOWS, "only Windows has streams")
+    def test_stream_open_for_writing(self):
+        """The times can lag behind, as for the main content."""
+        self.make_tree()
+        self.write("root/dir-x:busy", b"busy")
+        self.init()
+        with open(self.path("root/dir-x:busy"), "r+b"):
+            self.scan(["[CHG]  dir-x (in use, may have changed)"], 3)
+        self.scan([], 0)
+
+    @unittest.skipUnless(WINDOWS, "only Windows has streams")
+    def test_locked_stream(self):
+        self.make_tree()
+        self.write("root/dir-x:locked", b"locked")
+        self.init()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        generic_read, open_existing = 0x80000000, 3
+        name = self.path("root/dir-x:locked")
+        handle = kernel32.CreateFileW(name, generic_read, 0, None, open_existing, 0, None)
+        self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value), ctypes.get_last_error())
+        try:
+            code, stdout, _ = self.run_fim("scan", "-b", "base.fim")
+        finally:
+            kernel32.CloseHandle(handle)
+        self.assertRegex(stdout, r"(?m)^\[(ERR|CHG)\]  dir-x \(.*in use")
+        self.assertEqual(code, 3)
+        self.scan([], 0)
+
+    @unittest.skipUnless(WINDOWS, "only Windows compresses files like this")
+    def test_system_compressed_file(self):
+        """Windows keeps the compressed content in a stream of its own, and hides it."""
+        self.mkdir("root")
+        data = b"compress me " * 20000
+        self.write("root/file.exe", data)
+        result = subprocess.run(
+            ["compact", "/c", "/exe:xpress4k", self.path("root/file.exe")], capture_output=True
+        )
+        if result.returncode != 0:
+            self.skipTest("this system cannot compress files like this")
+        self.init()
+        entry = self.entries()["file.exe"]
+        self.assertEqual((entry["status"], entry.get("hash")), ("ok", sha256(data)))
+        self.scan([], 0)
+
+    @unittest.skipUnless(WINDOWS, "only Windows has streams")
+    def test_baseline_without_streams(self):
+        """As made by a version before 0.5. What is not compared must not look like a success."""
         self.make_tree()
         self.init()
         baseline = self.load()
-        entry = next(entry for entry in baseline["files"] if entry["path"] == "dir-x")
-        entry["streams"] = [{"name": "note", "size": 1, "hash": sha256(b"x")}]
+        for entry in baseline["files"]:
+            del entry["streams"]
         self.save(baseline)
         stdout = self.scan([], 3, baseline="edited.fim")
-        self.assertIn("\nNot compared by this version: streams of 1 entries\n", stdout)
-        entry["acl"] = {}
+        self.assertIn("\nStreams not compared: 5 entries (only one side has recorded them)\n", stdout)
+
+    def test_unknown_field(self):
+        self.make_tree()
+        self.init()
+        baseline = self.load()
+        baseline["files"][2]["acl"] = {}
         self.save(baseline)
         self.check_bad_baseline("edited.fim", "invalid baseline: entry 3: unknown field")
 
@@ -950,7 +1069,7 @@ class BaselineCases:
         if WINDOWS:
             baseline.update(platform="linux", root="/srv")
             extra = {"mode": "0644", "uid": 0, "gid": 0}
-            remove = ("owner_sid", "win_attrs")
+            remove = ("owner_sid", "win_attrs", "streams")
         else:
             baseline.update(platform="windows", root="C:\\srv")
             extra = {"owner_sid": "S-1-5-18", "win_attrs": ["hidden"]}
@@ -968,7 +1087,8 @@ class BaselineCases:
         code, stdout, stderr = self.run_fim("scan", "-b", "edited.fim", "--target", "root")
         self.assertIn("only fields that both have are compared\n", stderr)
         self.assertNotIn("\n[", stdout)
-        self.assertEqual(code, 3 if LINUX else 0, stdout)  # only Linux collects attributes
+        # Only Linux collects attributes, and only Windows streams.
+        self.assertEqual(code, 0 if MACOS else 3, stdout)
 
     @unittest.skipUnless(WINDOWS, "only Windows opens network paths like files")
     def test_network_root_needs_target(self):
@@ -1026,7 +1146,7 @@ class BaselineCases:
             "Baseline:    base.fim\n"
             f"ID:          {shown['id']}\n"
             f"Created:     {shown['created']}\n"
-            "Signature:   not checked\n"
+            "Signature:   none\n"
             f"FIM version: {shown['fim_version']}\n"
             f"Host:        {shown['host']}\n"
             f"Platform:    {PLATFORM}\n"

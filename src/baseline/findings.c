@@ -27,6 +27,12 @@ static const char *const reason_names[FIM_REASON_COUNT] = {
     [FIM_REASON_NOT_IN_BASELINE] = "not_in_baseline",
 };
 
+static const char *const stream_change_names[FIM_STREAM_CHANGE_COUNT] = {
+    [FIM_STREAM_ADDED] = "added",
+    [FIM_STREAM_REMOVED] = "removed",
+    [FIM_STREAM_CHANGED] = "changed",
+};
+
 /* Makes room for one more item of the given size. */
 static fim_status grow(void **items, size_t count, size_t *capacity, size_t size) {
     if (count < *capacity) {
@@ -42,6 +48,15 @@ static fim_status grow(void **items, size_t count, size_t *capacity, size_t size
     return FIM_OK;
 }
 
+static char *copy_text(const char *text) {
+    size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy != NULL) {
+        memcpy(copy, text, size);
+    }
+    return copy;
+}
+
 fim_status fim_text_list_add(fim_text_list *list, const char *text) {
     void *items = list->items;
     fim_status status = grow(&items, list->count, &list->capacity, sizeof *list->items);
@@ -49,12 +64,10 @@ fim_status fim_text_list_add(fim_text_list *list, const char *text) {
     if (status != FIM_OK) {
         return status;
     }
-    size_t size = strlen(text) + 1;
-    char *copy = malloc(size);
+    char *copy = copy_text(text);
     if (copy == NULL) {
         return FIM_ERR_NO_MEMORY;
     }
-    memcpy(copy, text, size);
     list->items[list->count++] = copy;
     return FIM_OK;
 }
@@ -67,10 +80,35 @@ void fim_text_list_free(fim_text_list *list) {
     *list = (fim_text_list){0};
 }
 
+fim_status fim_stream_changes_add(fim_stream_changes *changes, const fim_stream_change *change) {
+    void *items = changes->items;
+    fim_status status = grow(&items, changes->count, &changes->capacity, sizeof *changes->items);
+    changes->items = items;
+    if (status != FIM_OK) {
+        return status;
+    }
+    fim_stream_change copy = *change;
+    copy.name = copy_text(change->name);
+    if (copy.name == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    changes->items[changes->count++] = copy;
+    return FIM_OK;
+}
+
+void fim_stream_changes_free(fim_stream_changes *changes) {
+    for (size_t i = 0; i < changes->count; i++) {
+        free(changes->items[i].name);
+    }
+    free(changes->items);
+    *changes = (fim_stream_changes){0};
+}
+
 void fim_finding_free(fim_finding *finding) {
     free(finding->path);
     free(finding->old_path);
     fim_text_list_free(&finding->fields);
+    fim_stream_changes_free(&finding->streams);
     *finding = (fim_finding){0};
 }
 
@@ -103,6 +141,20 @@ bool fim_result_from_name(const char *name, fim_result *result) {
     for (int i = 0; i < FIM_RESULT_COUNT; i++) {
         if (strcmp(result_names[i], name) == 0) {
             *result = (fim_result)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *fim_stream_change_name(fim_stream_change_kind kind) {
+    return stream_change_names[kind];
+}
+
+bool fim_stream_change_from_name(const char *name, fim_stream_change_kind *kind) {
+    for (int i = 0; i < FIM_STREAM_CHANGE_COUNT; i++) {
+        if (strcmp(stream_change_names[i], name) == 0) {
+            *kind = (fim_stream_change_kind)i;
             return true;
         }
     }

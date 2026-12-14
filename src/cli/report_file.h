@@ -9,8 +9,8 @@
 
 /*
  * Prepares the file given with --report, before any work is done. *file is NULL if there is none.
- * Refuses to replace one of the files that the command reads. Prints the reason if that fails, and
- * returns the exit code. The caller calls fim_output_close in any case.
+ * Refuses to replace one of the baselines, its signature or the key. Prints the reason if that
+ * fails, and returns the exit code. The caller calls fim_output_close in any case.
  */
 int fim_open_report_file(const fim_args *args, const char *const *inputs, size_t input_count,
                          fim_output **file);
