@@ -56,6 +56,11 @@ target_compile_definitions(yyjson PUBLIC
 )
 target_link_libraries(yyjson PRIVATE fim_sanitizers)
 
+add_library(utf8proc STATIC third_party/utf8proc/utf8proc.c)
+target_include_directories(utf8proc SYSTEM PUBLIC third_party/utf8proc)
+target_compile_definitions(utf8proc PUBLIC UTF8PROC_STATIC)
+target_link_libraries(utf8proc PRIVATE fim_sanitizers)
+
 # Everything except main.c, so the unit tests can link against it.
 add_library(fim_core STATIC
   src/baseline/baseline.c
@@ -76,6 +81,7 @@ add_library(fim_core STATIC
   src/core/hash_file.c
   src/core/interrupt.c
   src/core/path.c
+  src/core/similar.c
   src/core/status.c
   src/core/walk.c
   src/crypto/base64.c
@@ -89,7 +95,7 @@ else()
   target_sources(fim_core PRIVATE src/fs/fs_posix.c)
 endif()
 target_include_directories(fim_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto yyjson)
+target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto utf8proc yyjson)
 
 add_executable(fim src/main.c)
 target_link_libraries(fim PRIVATE fim_core)
