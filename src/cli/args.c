@@ -26,7 +26,7 @@ typedef enum {
 } option_id;
 
 /* The commands that accept an option. */
-enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8, FOR_VERIFY = 16 };
+enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8, FOR_VERIFY = 16, FOR_DIFF = 32 };
 
 typedef struct {
     option_id id;
@@ -45,11 +45,11 @@ static const option options[] = {
     {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT | FOR_VERIFY},
     {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH | FOR_INIT},
     {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT},
-    {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN},
+    {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN | FOR_DIFF},
     {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
     {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
-    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY},
-    {OPTION_REPORT, NULL, "--report", true, FOR_SCAN},
+    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY | FOR_DIFF},
+    {OPTION_REPORT, NULL, "--report", true, FOR_SCAN | FOR_DIFF},
     {OPTION_HASH, NULL, "--hash", true, FOR_VERIFY},
     {OPTION_CHECKSUM_FILE, NULL, "--checksum-file", true, FOR_VERIFY},
     {OPTION_IGNORE_MISSING, NULL, "--ignore-missing", false, FOR_VERIFY},
@@ -64,6 +64,7 @@ static const struct {
     {"algorithms", FIM_COMMAND_ALGORITHMS, 0}, {"hash", FIM_COMMAND_HASH, FOR_HASH},
     {"init", FIM_COMMAND_INIT, FOR_INIT},      {"scan", FIM_COMMAND_SCAN, FOR_SCAN},
     {"info", FIM_COMMAND_INFO, FOR_INFO},      {"verify", FIM_COMMAND_VERIFY, FOR_VERIFY},
+    {"diff", FIM_COMMAND_DIFF, FOR_DIFF},
 };
 
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
@@ -283,6 +284,12 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
         break;
     case FIM_COMMAND_SCAN:
         limit = 0;
+        break;
+    case FIM_COMMAND_DIFF:
+        if (args->file_count < 2) {
+            return usage_error(error, "two baselines are needed", NULL);
+        }
+        limit = 2;
         break;
     case FIM_COMMAND_VERIFY:
         missing = args->checksum_file == NULL ? "no file given" : NULL;

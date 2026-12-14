@@ -140,6 +140,12 @@ static void test_baseline_commands(void) {
     CHECK(PARSE("info", "x.fim") == FIM_OK && args.command == FIM_COMMAND_INFO);
     CHECK_STR(args.baseline, "x.fim");
     check_usage_error(PARSE("info"), "no baseline given", NULL);
+    CHECK(PARSE("diff", "a", "b", "--report=r", "--force", "-f", "json") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_DIFF && args.file_count == 2);
+    check_usage_error(PARSE("diff", "a"), "two baselines are needed", NULL);
+    check_usage_error(PARSE("diff", "a", "b", "c"), "unexpected argument", "c");
+    check_usage_error(PARSE("diff", "a", "b", "-e", "x"), "option not accepted by this command",
+                      "-e");
     check_usage_error(PARSE("info", "x", "y"), "unexpected argument", "y");
     check_usage_error(PARSE("hash", "--force", "x"), "option not accepted by this command",
                       "--force");

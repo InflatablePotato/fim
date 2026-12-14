@@ -72,6 +72,7 @@ add_library(fim_core STATIC
   src/baseline/write.c
   src/cli/args.c
   src/cli/baseline_file.c
+  src/cli/cmd_diff.c
   src/cli/cmd_hash.c
   src/cli/cmd_info.c
   src/cli/cmd_init.c

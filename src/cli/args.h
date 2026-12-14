@@ -16,7 +16,8 @@ typedef enum {
     FIM_COMMAND_INIT,
     FIM_COMMAND_SCAN,
     FIM_COMMAND_INFO,
-    FIM_COMMAND_VERIFY
+    FIM_COMMAND_VERIFY,
+    FIM_COMMAND_DIFF
 } fim_command;
 
 typedef enum { FIM_FORMAT_TEXT, FIM_FORMAT_JSON, FIM_FORMAT_CSV } fim_format;

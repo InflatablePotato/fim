@@ -222,16 +222,6 @@ static bool is_below_unseen(const fim_comparison *c, char *path) {
     return found;
 }
 
-static bool matches_pattern(const fim_exclude *exclude, char *path, bool is_directory) {
-    bool found = fim_exclude_matches(exclude, path, is_directory);
-    for (char *slash = strchr(path, '/'); !found && slash != NULL; slash = strchr(slash + 1, '/')) {
-        *slash = '\0';
-        found = fim_exclude_matches(exclude, path, true);
-        *slash = '/';
-    }
-    return found;
-}
-
 /*
  * Tests a path and its parents against each pattern of this scan, and counts the hits. path is
  * changed for a moment.
@@ -239,7 +229,7 @@ static bool matches_pattern(const fim_exclude *exclude, char *path, bool is_dire
 static bool count_pattern_hits(fim_comparison *c, char *path, bool is_directory) {
     bool any = false;
     for (size_t i = 0; i < c->options.pattern_count; i++) {
-        if (matches_pattern(c->patterns[i].exclude, path, is_directory)) {
+        if (fim_exclude_matches_below(c->patterns[i].exclude, path, is_directory)) {
             c->patterns[i].hits++;
             any = true;
         }

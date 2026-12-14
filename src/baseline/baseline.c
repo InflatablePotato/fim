@@ -180,6 +180,44 @@ void fim_entry_free(fim_entry *entry) {
     *entry = (fim_entry){0};
 }
 
+/* Like fim_copy_text, but a text that is absent stays absent. */
+static fim_status copy_optional(const char *text, char **copy) {
+    *copy = NULL;
+    return text == NULL ? FIM_OK : fim_copy_text(text, copy);
+}
+
+fim_status fim_entry_copy(const fim_entry *entry, fim_entry *copy) {
+    *copy = *entry;
+    copy->path = copy->owner_sid = copy->link_target = copy->hash = NULL;
+    copy->xattrs = NULL;
+    copy->xattr_count = 0;
+    fim_status status = copy_optional(entry->path, &copy->path);
+    if (status == FIM_OK) {
+        status = copy_optional(entry->owner_sid, &copy->owner_sid);
+    }
+    if (status == FIM_OK) {
+        status = copy_optional(entry->link_target, &copy->link_target);
+    }
+    if (status == FIM_OK) {
+        status = copy_optional(entry->hash, &copy->hash);
+    }
+    if (status == FIM_OK && entry->xattr_count > 0) {
+        copy->xattrs = calloc(entry->xattr_count, sizeof *copy->xattrs);
+        status = copy->xattrs == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+    }
+    for (size_t i = 0; status == FIM_OK && i < entry->xattr_count; i++) {
+        fim_xattr *xattr = &copy->xattrs[copy->xattr_count++];
+        status = copy_optional(entry->xattrs[i].name, &xattr->name);
+        if (status == FIM_OK) {
+            status = copy_optional(entry->xattrs[i].value, &xattr->value);
+        }
+    }
+    if (status != FIM_OK) {
+        fim_entry_free(copy);
+    }
+    return status;
+}
+
 static void free_texts(char **texts, size_t count) {
     for (size_t i = 0; i < count; i++) {
         free(texts[i]);

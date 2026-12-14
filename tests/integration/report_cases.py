@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import unittest
@@ -590,3 +591,228 @@ class ReportCases:
             document["entries"],
             [{"result": "verified", "path": "good", "expected": good, "actual": good}],
         )
+
+    # diff
+
+    def diff(self, results, code, *args, old="old.fim", new="new.fim", errors=()):
+        """Runs "fim diff" and checks its result lines; returns standard output."""
+        actual, stdout, stderr = self.run_fim("diff", old, new, *args)
+        self.assertEqual(stderr, "".join(f"fim: {error}\n" for error in errors))
+        self.assertEqual(re.findall(r"^\[.*$", stdout, re.MULTILINE), list(results))
+        self.assertEqual(actual, code, stdout)
+        return stdout
+
+    def record(self, name, *args, code=0):
+        """Makes a baseline outside the root, so that "exclude_files" is always empty."""
+        actual, _, stderr = self.run_fim("init", "root", "-o", name, *args)
+        self.assertEqual(actual, code, stderr)
+
+    def test_diff(self):
+        """Classifies as a scan does, and never looks at the files."""
+        self.make_tree()
+        for name in ("deleted", "modified", "old name", "replaced", "touched"):
+            self.write(f"root/{name}", name.encode())
+        self.record("old.fim")
+        os.remove(self.path("root/deleted"))
+        self.rewrite_file("root/modified", b"other")
+        self.write("root/new", b"brand new")
+        self.rename("root/old name", "root/renamed")
+        os.remove(self.path("root/replaced"))
+        self.mkdir("root/replaced")
+        os.utime(self.path("root/touched"), ns=(10**18, 10**18))
+        self.record("new.fim")
+        shutil.rmtree(self.path("root"))
+        expected = [
+            "[DEL]  deleted",
+            "[MOD]  modified",
+            "[NEW]  new",
+            "[REN?] old name -> renamed",
+            "[MOD]  replaced (type: regular -> directory)",
+            "[META] touched (mtime)",
+        ]
+        stdout = self.diff(expected, 1)
+        old, new = self.load("old.fim"), self.load("new.fim")
+        self.assertTrue(stdout.startswith(f"Old:         old.fim\nID:          {old['id']}\n"))
+        self.assertIn(f"\nNew:         new.fim\nID:          {new['id']}\n", stdout)
+        self.assertIn("\nResult: DIFFERENCES FOUND (exit 1)\n", stdout)
+        self.diff([], 0, new="old.fim")
+
+        document = self.run_json("diff", "old.fim", "new.fim", "--report", "r.json", code=1)
+        self.check_report(document)
+        self.assertEqual(document["command"], "diff")
+        self.assertNotIn("target", document)
+        self.assertEqual(document["baseline"]["id"], old["id"])
+        self.assertEqual(document["new_baseline"]["id"], new["id"])
+        report = self.load("r.json")
+        self.check_report(report)
+        changed = [entry for entry in document["entries"] if entry["result"] != "ok"]
+        self.assertEqual(report["entries"], changed)
+        self.assertEqual(len(changed), len(expected))
+
+    def test_diff_options(self):
+        """Every option that differs is named, and the comparison is never complete."""
+        self.make_tree()
+        self.record("old.fim")
+        cases = {
+            ("-e", "*.none"): ("exclude", "none -> *.none"),
+            ("--follow-symlinks",): ("follow_symlinks", "no -> yes"),
+            ("--cross-mounts",): ("cross_mounts", "no -> yes"),
+            ("--include-offline",): ("include_offline", "no -> yes"),
+            ("--max-depth", "9"): ("max_depth", "none -> 9"),
+        }
+        for options, (name, values) in cases.items():
+            with self.subTest(name=name):
+                self.record("new.fim", "--force", *options)
+                stdout = self.diff([], 3)
+                self.assertEqual(re.findall("Option differs: (.*)", stdout), [f"{name}: {values}"])
+                self.assertIn("\nResult: INCOMPLETE, NO DIFFERENCES (exit 3)\n", stdout)
+                document = self.run_json("diff", "old.fim", "new.fim", code=3)
+                self.assertEqual(document["conditions"]["options_differ"], [name])
+
+    def test_diff_patterns_are_a_set(self):
+        self.make_tree()
+        self.record("old.fim", "-e", "a", "-e", "b")
+        self.record("new.fim", "-e", "b", "-e", "a", "-e", "b")
+        self.diff([], 0)
+        self.record("icase.fim", "-e", "a", "-e", "b", "--exclude-icase")
+        self.assertIn("exclude_icase: no -> yes\n", self.diff([], 3, new="icase.fim"))
+        self.record("plain.fim")
+        self.record("unused.fim", "--exclude-icase")  # without patterns it has no effect
+        self.diff([], 0, old="plain.fim", new="unused.fim")
+
+    def test_diff_attributes_and_excluded_files(self):
+        """These differ between platforms, or if a baseline is inside the scanned directory."""
+        self.make_tree()
+        self.record("old.fim")
+        self.record("root/new.fim")
+        stdout = self.diff([], 3, new="root/new.fim")
+        self.assertIn("Option differs: exclude_files: none -> new.fim, new.fim.sig\n", stdout)
+        baseline = self.load("old.fim")
+        baseline["options"]["xattr_names"] = ["user.other"]
+        for entry in baseline["files"]:
+            entry.pop("xattr", None)
+        self.save(baseline)
+        stdout = self.diff([], 3, new="edited.fim")
+        before = ", ".join(XATTR_NAMES) or "none"
+        self.assertIn(f"Option differs: xattr_names: {before} -> user.other\n", stdout)
+
+    def test_diff_not_covered(self):
+        """What one baseline cannot contain is neither deleted nor new."""
+        self.make_tree()
+        self.write("root/dir/a.tmp", b"tmp")
+        self.record("old.fim")
+        for options, skipped in (
+            (("-e", "*.tmp"), ["dir/a.tmp"]),
+            (("-e", "dir/*"), ["dir/a.tmp", "dir/file"]),
+            (("--max-depth", "1"), ["dir/a.tmp", "dir/file"]),
+        ):
+            with self.subTest(options=options):
+                self.record("new.fim", "--force", *options)
+                lines = [f"[SKIP] {name} (outside the options of one baseline)" for name in skipped]
+                self.diff(lines, 3)
+                self.diff(lines, 3, old="new.fim", new="old.fim")
+
+    def test_diff_link_not_entered(self):
+        self.mkdir("root", "other")
+        self.write("other/file", b"content")
+        self.link_directory(self.path("other"), "root/link")
+        self.record("old.fim")
+        self.record("new.fim", "--follow-symlinks")
+        skipped = "[SKIP] link/file (outside the options of one baseline)"
+        self.diff(["[MOD]  link (type: symlink -> directory)", skipped], 3)
+        lines = ["[MOD]  link (type: directory -> symlink)", skipped]
+        self.diff(lines, 3, old="new.fim", new="old.fim")
+
+    def test_diff_mount_not_entered(self):
+        """An empty directory may be one that was not entered, but not one with a file in it."""
+        self.make_tree()
+        self.record("old.fim")
+        self.write("root/empty/file", b"new content")
+        self.write("root/dir/other", b"other content")
+        self.record("new.fim", "--cross-mounts")
+        skipped = "[SKIP] empty/file (outside the options of one baseline)"
+        self.diff(["[NEW]  dir/other", skipped], 3)
+        self.diff(["[DEL]  dir/other", skipped], 3, old="new.fim", new="old.fim")
+
+    def test_diff_algorithms(self):
+        self.make_tree()
+        self.record("old.fim")
+        self.rewrite_file("root/dir-x", b"longer")
+        self.rename("root/dir/file", "root/moved")
+        os.utime(self.path("root/dir-x"), ns=(10**18, 10**18))
+        self.record("new.fim", "-a", "sha512")
+        warning = "warning: the baselines use different algorithms; only metadata and presence "
+        stdout = self.diff(
+            ["[META] dir-x (size, mtime)", "[DEL]  dir/file", "[NEW]  moved"],
+            3,
+            errors=[warning + "are compared"],
+        )
+        self.assertIn("Option differs: algorithm: SHA-256 -> SHA-512\n", stdout)
+
+    def test_diff_partial_baselines(self):
+        self.make_tree()
+        self.write("root/denied", b"content")
+        self.record("complete.fim")
+        self.deny_reading("root/denied")
+        self.record("partial.fim", code=3)
+        self.diff(
+            ["[ERR]  denied (permission denied)"], 3, old="complete.fim", new="partial.fim"
+        )
+        changed = "" if WINDOWS else "; changed: mode"
+        line = f"[NEW]  denied (no baseline digest{changed})"
+        self.diff([line], 1, old="partial.fim", new="complete.fim")
+        line = "[SKIP] denied (error in the baseline: permission denied)"
+        self.diff([line], 3, old="partial.fim", new="partial.fim")
+
+    def test_diff_platforms(self):
+        self.make_tree()
+        self.init()
+        baseline, _, _ = self.edit_platform()
+        if not MACOS:
+            stdout = self.diff(
+                [],
+                0,
+                old="base.fim",
+                new=baseline,
+                errors=[
+                    "warning: the baselines were made on different platforms; only fields that "
+                    "both have are compared"
+                ],
+            )
+            self.assertIn("Result: NO DIFFERENCES (exit 0)", stdout)
+
+    def test_diff_streams(self):
+        """Not compared before Milestone 5, so the result cannot be complete."""
+        self.make_tree()
+        self.init()
+        baseline = self.load()
+        baseline["platform"] = "windows"
+        baseline["root"] = "C:\\root"
+        for entry in baseline["files"]:
+            for name in ("mode", "uid", "gid"):
+                entry.pop(name, None)
+            entry.pop("xattr", None)
+        baseline["options"]["xattr_names"] = []
+        self.save(baseline, "old.fim")
+        regular = next(entry for entry in baseline["files"] if entry["type"] == "regular")
+        regular["streams"] = [{"name": "x", "size": 1, "hash": sha256(b"x")}]
+        self.save(baseline, "new.fim")
+        for old, new in (("old.fim", "new.fim"), ("new.fim", "old.fim")):
+            stdout = self.diff([], 3, old=old, new=new)
+            self.assertIn("Not compared by this version: streams of 1 entries\n", stdout)
+
+    def test_diff_errors(self):
+        self.make_tree()
+        self.record("old.fim")
+        self.write("bad.fim", b"{")
+        for args in (("old.fim", "bad.fim"), ("bad.fim", "old.fim")):
+            code, stdout, stderr = self.run_fim("diff", *args)
+            self.assertEqual((code, stdout), (4, ""))
+            self.assertIn("bad.fim: invalid baseline", stderr)
+        for name in ("old.fim", "new.fim"):
+            self.record("new.fim", "--force")
+            code, stdout, stderr = self.run_fim(
+                "diff", "old.fim", "new.fim", "--report", name, "--force"
+            )
+            message = "the report would replace a file that is being read"
+            self.assertEqual((code, stdout, stderr), (2, "", f"fim: {name}: {message}\n"))

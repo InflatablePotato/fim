@@ -156,6 +156,23 @@ static void test_list(void) {
     CHECK(!fim_exclude_matches(NULL, "a", false));
 }
 
+static void test_below(void) {
+    static const char *const patterns[] = {"cache/", "/top/*.log"};
+    fim_exclude *exclude = NULL;
+    CHECK(fim_exclude_new(patterns, 2, false, &exclude) == FIM_OK);
+    char inside[] = "a/cache/b/c";
+    char log[] = "top/x.log";
+    char other[] = "a/b/cache";
+    CHECK(!fim_exclude_matches(exclude, inside, false));
+    CHECK(fim_exclude_matches_below(exclude, inside, false));
+    CHECK_STR(inside, "a/cache/b/c");
+    CHECK(fim_exclude_matches_below(exclude, log, false));
+    CHECK(!fim_exclude_matches_below(exclude, other, false));
+    CHECK(fim_exclude_matches_below(exclude, other, true));
+    CHECK(!fim_exclude_matches_below(NULL, other, true));
+    fim_exclude_free(exclude);
+}
+
 int main(void) {
     test_table();
     test_directories();
@@ -163,5 +180,6 @@ int main(void) {
     test_malformed();
     test_hostile();
     test_list();
+    test_below();
     return TEST_RESULT();
 }
