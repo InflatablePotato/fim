@@ -69,7 +69,7 @@ FIM detects changes made by anyone who cannot also tamper with the baseline, the
 
 - A reported content change is real: the bytes differ from those hashed at baseline time.
 - An unreadable file is never reported as deleted or unchanged.
-- A tampered signed baseline is rejected before any comparison runs.
+- With `--pubkey`, a tampered signed baseline is rejected before anything in it is used.
 
 ### 2.4 What FIM does not guarantee
 
@@ -336,7 +336,7 @@ Design:
 - The public key is written next to the private one. `signing.key` gives `signing.pub`; any other name gets `.pub` added. `keygen` never replaces a file, because a lost private key cannot be recovered.
 - The fingerprint of a key is the SHA-256 digest of its SubjectPublicKeyInfo in DER form. In a signature file it only explains which key was used; it proves nothing.
 - `sign` signs only a valid baseline, and shows its ID, date, host and root.
-- The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL. `keygen --no-passphrase` writes an unencrypted key.
+- The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL; anything else, or no terminal and neither option, is a usage error. `keygen --no-passphrase` writes an unencrypted key.
 - FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
 - A key that cannot be used, for whatever reason, is exit code 3. Exit code 5 always means that the signature does not vouch for the baseline.
 
@@ -720,8 +720,8 @@ The `-r/--recursive` flag from v0.1 is removed because recursion is the default.
 | 1 | Differences found |
 | 2 | Invalid arguments or usage |
 | 3 | Filesystem or I/O errors during the operation |
-| 4 | Baseline, manifest or checksum-file error |
-| 5 | Signature verification failure |
+| 4 | Baseline, manifest or checksum-file error, or not the baseline that `--expect-id` or `--not-before` allows |
+| 5 | Signature verification failure; only with `--pubkey` |
 
 Precedence: usage errors (2) are reported before any work starts. After that, the most serious condition wins: **5 > 4 > 3 > 1 > 0**. A scan with any `[ERR]` or `[CHG]` entry exits 3, even if differences were also found, because some paths were not checked.
 
@@ -972,6 +972,8 @@ fim/
 - Rename detection is inferred from hashes and can miss renames of duplicated content.
 - Modification times have platform-dependent precision.
 - On Windows, other programs cannot write to, rename or delete a file while FIM is hashing it (section 5.3).
+- Alternate data streams of the scanned root are not recorded, and `hash` and `verify` ignore streams (section 5.4).
+- FIM has no list of revoked keys. On macOS it does not check the access control list of a private key.
 
 ### 15.2 Future possibilities
 

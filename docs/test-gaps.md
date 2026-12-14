@@ -20,3 +20,8 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Names that differ only in case or normalisation | Linux, Windows | Warnings need a baseline from another system. The tests change the platform in a baseline; only macOS tests one of its own. |
 | Output of `sha256sum` | macOS, Windows | `test_verify_output_of_sha256sum` runs only on Linux. `unit.checksum_file` checks the same formats everywhere. |
 | Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |
+| Passphrase from the terminal | Windows | Python cannot create a console there, so `test_passphrase_from_terminal` and `test_interrupted_passphrase` run only on Linux and macOS. Nothing tests `CONIN$`. |
+| Keys on a filesystem without permissions | All | FIM must refuse them. The tests change the permissions of files instead. |
+| Access control lists of private keys | macOS | FIM does not check them, only the mode. |
+| Interoperability with the `openssl` tool | macOS, Windows | `test_openssl_understands_fim` and the reverse run only on Linux. `unit.signature` checks the vectors of RFC 8032 everywhere. |
+| Streams that change while they are hashed | Windows | `test_stream_open_for_writing` covers a writer that has the stream open. A list that changes between its two readings is not tested. |
