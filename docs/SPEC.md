@@ -1,12 +1,12 @@
 # FIM — File Integrity Monitor: Revised Specification
 
-Version 0.3 · Dec 13, 2026
+Version 0.4 · Dec 13, 2026
 
-FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settles the details of baseline format v1 and of the exit codes of `scan`.
+FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settled the details of baseline format v1 and of the exit codes of `scan`; version 0.4 settles `verify`, `diff`, `export`, renames, JSON output and reports.
 
 | Field | Value |
 | --- | --- |
-| Document version | 0.3 |
+| Document version | 0.4 |
 | Status | Revised proposal |
 | Application type | Command-line security utility |
 | Primary language | C17 |
@@ -184,7 +184,7 @@ Requirements:
 | `[META]` | Metadata changed | Content matches; permissions, owner, extended attributes, hard-link count, timestamps or the destination of a followed link differ |
 | `[NEW]` | Created | Path not in the baseline; or, shown as "no baseline digest", a file that can be read now but was an error or skipped when the baseline was made, so its content was never verified |
 | `[DEL]` | Deleted | Path in the baseline, confirmed absent; also one that was an error in the baseline |
-| `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash |
+| `[REN?]` | Probable rename | Deleted path and new path share a unique, non-empty hash; replaces their `[DEL]` and `[NEW]` |
 | `[CHG]` | Changed during scan | File changed, or on Windows could have changed, while it was being hashed |
 | `[ERR]` | Error | Could not be read now; cannot be compared |
 | `[SKIP]` | Excluded or unverifiable | Excluded by a rule, an error in the baseline that still cannot be read, a cloud placeholder that is not downloaded, or a file on a pseudo-filesystem |
@@ -197,7 +197,11 @@ The modification time, size and link count of a directory are recorded but not c
 
 A scan uses the options recorded in the baseline: exclusions, links, mounts, placeholders and depth. Giving those options to `scan` is a usage error, except for additional exclusions (section 4.6).
 
-Rename inference is only a hint. It applies only when exactly one deleted path and exactly one new path share a hash, and never to zero-length files.
+Rename inference is only a hint. It applies only when exactly one deleted path and exactly one new path share a hash, and never to zero-length files. Unchanged files with the same hash do not matter. A probable rename is one line, `[REN?] old -> new`, followed by the metadata that differs, and is listed at the new path. It has its own count and is always a difference. A pair that differs only in letter case or Unicode normalisation is never shown as a rename (section 6.1).
+
+To infer renames, a scan hashes a new file if its size is that of a non-empty regular file in the baseline; no other new file can match. If such a file keeps changing while it is hashed, it stays `[NEW]`, because it has no baseline digest to compare with. If it cannot be read, it is `[ERR]`.
+
+A rename is known only when both paths have been seen, so the results are printed at the end, sorted by path. If the scan is interrupted, what was found so far is printed, without renames and without a summary.
 
 ```
 $ fim scan --baseline system-baseline.fim
@@ -213,7 +217,7 @@ Options:     none
 [DEL]  old-config.conf
 [MOD]  ssh/sshd_config
 
-Unchanged 307 · Modified 1 · Metadata 0 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
+Unchanged 307 · Modified 1 · Metadata 0 · Renamed 0 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
 Excluded by the baseline: 1
 No baseline digest: 0 (error 0, placeholder 0, pseudo-filesystem 0)
 Result: DIFFERENCES FOUND (exit 1)
@@ -239,11 +243,29 @@ fim verify --checksum-file SHA256SUMS --ignore-missing
 
 `--checksum-file` reads the GNU coreutils format (`<hex>  <filename>`, also the BSD `SHA256 (file) = <hex>` form) used by most software downloads.
 
-Results per file: Verified, Hash mismatch, File missing, File inaccessible, Invalid expected checksum.
+| Result per file | Meaning | Exit code |
+| --- | --- | --- |
+| Verified | The digest matches | 0 |
+| Hash mismatch | The digest differs | 1 |
+| File missing | There is no such file | 3 |
+| File inaccessible | It could not be read or kept changing, or is a placeholder, a file on a pseudo-filesystem or not a regular file | 3 |
+| Invalid expected checksum | The line is malformed, or its checksum does not fit the algorithm | 4 |
+
+Every line is checked, and the most serious code wins (section 7.3).
+
+- `--hash` takes one file and needs the algorithm prefix. A malformed value is a usage error. Digits can be upper case.
+- A line `<hex>  <filename>` does not name its algorithm: 64 digits mean SHA-256 and 128 mean SHA-512, unless `-a` is given. A BSD line whose algorithm is not that of `-a` is an invalid expected checksum.
+- File names are relative to the current directory, as in coreutils. A line that starts with `\` has `\\`, `\n` and `\r` escaped in its name. Empty lines and lines that start with `#` are ignored.
+- Absolute paths and `..` are allowed, because FIM only reads the files. On Windows, network and device paths are refused as invalid, because connecting to a server can reveal the user's credentials.
+- Links are inaccessible unless `--follow-symlinks` is given.
+- `--ignore-missing` leaves out files that do not exist. If that leaves nothing that could be checked, FIM exits 3.
+- A checksum file without any line that can be used is an error (exit 4).
 
 ### 4.5 Baseline comparison
 
-`fim diff old.fim new.fim` compares two baselines without touching the filesystem. Both must use the same algorithm; otherwise only metadata and presence are compared and a warning is printed. If both are signed, both signatures are verified first.
+`fim diff old.fim new.fim` compares two baselines without touching the filesystem. Both must use the same algorithm; otherwise only metadata, including the size, and presence are compared, no renames are inferred and a warning is printed. If both are signed, both signatures are verified first.
+
+The labels, renames and exit codes are those of `scan`, with the new baseline in the place of the filesystem. In addition, `diff` exits 3 if the algorithms differ, or any option that affects which files or fields are compared: `exclude`, `exclude_files`, `exclude_icase`, `follow_symlinks`, `cross_mounts`, `include_offline`, `max_depth` or `xattr_names`. The summary names those that differ. The order of patterns does not matter, and `exclude_icase` matters only if there are patterns. A path that only one of the baselines can contain, because the other excludes it or did not enter its directory, is `[SKIP]`.
 
 Typical uses: comparing server configurations, reviewing an install or update, and comparing backup snapshots.
 
@@ -266,6 +288,14 @@ Exclusion patterns use gitignore-style semantics:
 - Hidden files are included unless excluded explicitly.
 
 Exclusions are stored in the baseline and reapplied by every scan. `options.exclude_files` holds the two paths that `init` excludes by itself (section 4.2); these are exact paths, not patterns, and apply only to regular files. `scan --exclude` adds patterns for one scan. Paths excluded only at scan time are reported as `[SKIP]`, never `[DEL]`. If such a pattern matches any path, whether in the baseline or new, the scan exits 3, because its result is incomplete. The summary lists each of these patterns with the number of paths it hid, separately from the exclusions of the baseline. An excluded directory is not entered, so new files inside it are not counted. Every summary lists the active exclusions, because exclusions are where an attacker would hide a change.
+
+### 4.7 Export
+
+`fim export <baseline|report>` validates a baseline or a JSON report completely and writes it as text (default), JSON or CSV, to standard output or to `--output`. FIM recognises which one it is from its `format` field.
+
+- JSON is the original file, byte for byte.
+- CSV has one header line and one line per entry. Names are escaped as in text output: control characters and invalid bytes as `\xNN` and a backslash as `\\`. A `=`, `+`, `-` or `@` at the start of a field that contains a name is also written as `\xNN`, so that a spreadsheet does not run the name of a file as a formula.
+- `streams` cannot be shown as text or CSV before Milestone 5. If a baseline has them, FIM says so and exits 3.
 
 ## 5. Security architecture
 
@@ -353,9 +383,9 @@ Modification times are recorded but never used to skip hashing. They are trivial
 
 ### 5.5 Reports and audit logging
 
-On request (`--report <file>`), FIM writes a report containing: scan time, FIM version, host, target, baseline ID and signature status, algorithm, exclusions, counts, every non-OK entry and every error. Reports can be text or JSON. Nothing is logged unless a report is requested.
+On request (`--report <file>`), FIM writes a report containing: scan time, FIM version, host, target, baseline ID and signature status, algorithm, exclusions, counts, every non-OK entry and every error. Reports are always JSON, in the format of section 6.6; `fim export` turns them into text or CSV. `--format` affects only standard output. `scan` and `diff` can write reports. Nothing is logged unless a report is requested.
 
-Reports may list sensitive paths. FIM creates report files with owner-only permissions.
+Reports may list sensitive paths. FIM creates report files with owner-only permissions, on Windows with an access control list of their own. An existing file is replaced only with `--force`, and the baseline that is being read never is. An interrupted scan writes no report.
 
 ## 6. Baseline format v1
 
@@ -367,7 +397,7 @@ Baselines are versioned UTF-8 JSON files with paths sorted, relative and encoded
 - Entries are sorted by the bytes of their path, in strictly ascending order. For `path_b64` this is the decoded name, not the base64 text. On Windows it is the name as UTF-8, with an unpaired surrogate as the three bytes it would have.
 - A path that is valid UTF-8 (Linux, macOS) or valid UTF-16 (Windows) is stored as `"path"`.
 - Any other name (invalid UTF-8 bytes on Linux, unpaired surrogates on Windows) is stored as `"path_b64"`, the raw bytes in base64 (UTF-16LE on Windows), with `"path_display"` holding a lossy version for humans.
-- FIM never normalises Unicode when storing. When comparing on macOS, or across platforms, it warns about paths that differ only in Unicode normalisation (NFC vs NFD) or only in letter case. These warnings arrive in Milestone 4. They only ever add an explanation: the `[DEL]` and `[NEW]` results of such a pair are never merged or hidden.
+- FIM never normalises Unicode when storing. When comparing on macOS, or across platforms, it warns about paths that differ only in Unicode normalisation (NFC vs NFD) or only in letter case, or in both. In `diff`, "on macOS" means that one of the baselines was made there. They only ever add an explanation: the `[DEL]` and `[NEW]` results of such a pair are never merged or hidden.
 
 ### 6.2 Header fields
 
@@ -573,6 +603,43 @@ The digests are shortened. `libexec/capture` has the capability `cap_net_raw+ep`
 
 The signature covers the exact bytes of the baseline file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
 
+### 6.6 JSON output and reports
+
+`scan` and `diff` write the same format to standard output (`--format json`) and to a report. Paths follow section 6.1: a field `path` can be `path_b64` with `path_display` instead, and likewise for the other fields that hold a path.
+
+| Field | Meaning |
+| --- | --- |
+| `format`, `version` | `fim-report`, `1` |
+| `fim_version`, `command` | Version of FIM; `scan` or `diff` |
+| `started`, `finished`, `host` | When and where the command ran |
+| `platform` | Platform of the scanned system, or of the new baseline |
+| `target` | Scanned directory; only for `scan` |
+| `baseline`, `new_baseline` | `file`, `id`, `created`, `signature` (`not_checked` until Milestone 5), `platform`, `root`, `algorithm`, `options` as in the header, and `no_digest` with the numbers `error`, `cloud_placeholder` and `pseudo_filesystem`. `new_baseline` is only for `diff` |
+| `scan_exclude`, `scan_exclude_icase` | Patterns given only to this scan, each with `pattern` and `hits`; only for `scan` |
+| `includes_unchanged` | `true` on standard output, `false` in a report, which lists only entries that are not OK |
+| `counts` | `unchanged`, `modified`, `metadata`, `renamed`, `created`, `deleted`, `errors`, `changing`, `skipped`, and `excluded` by the baseline |
+| `conditions` | `differences` and `incomplete`, both boolean; `options_differ`, the names of options (or `algorithm`) that differ; `entries_with_streams`, which were not compared |
+| `warnings` | Objects with `kind`: `other_platform`, `other_target`, `different_algorithms`; or `similar_names` with `old_path`, `new_path` and `difference` (`case`, `normalization` or `both`) |
+| `exit_code` | The exit code of the command |
+| `entries` | One object per result, sorted by path |
+
+Each entry has `result` (`ok`, `modified`, `metadata`, `new`, `deleted`, `renamed`, `changing`, `error` or `skipped`) and `path`. A rename has `old_path`, `new_path` and `"inferred": true` instead of `path`, so that a script can treat it as a deletion and a creation. The others appear only where they apply:
+
+- `fields`: the names of the metadata that differs; `content` or `link_target` for a modified object.
+- `old_type`, `new_type`: if the type differs.
+- `error`: why it cannot be read now; `baseline_error`: why it could not be read for the baseline. Both use the names of section 6.3.
+- `reason`: `cloud_placeholder`, `pseudo_filesystem`, `excluded_by_scan`, `excluded_by_baseline`, `directory_not_checked`, `not_covered` (by the options of one baseline, in `diff`), `no_baseline_digest` or `not_in_baseline`.
+
+A reader rejects unknown fields and values, as for baselines.
+
+`hash`, `verify` and `info` write smaller objects with `format` `fim-hash`, `fim-verify` and `fim-info`, also with `version` `1` and `fim_version`:
+
+- `fim-hash`: `algorithm`, `exit_code`, and `entries` with `path`, `type`, `status` as in section 6.3, and `hash`, `link_target`, `error` or `reason`.
+- `fim-verify`: `checksum_file` or `null`, `counts`, `exit_code`, and `entries` with `path`, `result` (`verified`, `mismatch`, `missing`, `inaccessible` or `invalid`), `line` in the checksum file, `expected`, `actual` and `error`.
+- `fim-info`: `baseline` as above, with `fim_version`, `host`, `scan_complete` and `counts` from its header.
+
+If a command cannot do its work, for example because the baseline is invalid or it was interrupted, it writes no JSON.
+
 ## 7. Command-line interface
 
 The executable is `fim`. Commands are verbs; options use long `--kebab-case` names with short forms for the common ones.
@@ -602,8 +669,11 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `-e, --exclude` | Exclude pattern; repeatable |
 | `--max-depth <n>` | Limit recursion depth (recursion is the default); 1 is only what the directory itself contains |
 | `--target <dir>` | Scan this directory instead of the recorded root |
-| `-f, --format` | `text` (default) or `json` |
-| `--report <file>` | Write an audit report |
+| `-f, --format` | `text` (default) or `json`, for `hash`, `scan`, `verify`, `diff`, `info` and `export`; `export` also has `csv` |
+| `--report <file>` | Write an audit report in JSON, for `scan` and `diff` |
+| `--hash <digest>` | Expected digest, for `verify` |
+| `--checksum-file <file>` | File with expected digests, for `verify` |
+| `--ignore-missing` | Leave out files of the checksum file that do not exist |
 | `--force` | Allow overwriting an existing output file |
 | `--follow-symlinks` | Follow symbolic links |
 | `--cross-mounts` | Cross filesystem boundaries |
@@ -611,10 +681,12 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `--require-signature` | Treat an unsigned baseline as an error |
 | `--pubkey <file>` | Public key for signature checks |
 | `--expect-id <id>` | Accept only this baseline ID |
-| `-q, --quiet` / `-v, --verbose` | Less or more output |
-| `--no-color` | Disable colour; also off when output is not a terminal or `NO_COLOR` is set |
+| `-q, --quiet` / `-v, --verbose` | Less or more output; see below |
+| `--no-color` | Disable colour; also off when output is not a terminal or `NO_COLOR` is set and not empty |
 
 The `-r/--recursive` flag from v0.1 is removed because recursion is the default.
+
+`--quiet` leaves out the header, the counts, files that were verified and the progress display. It never hides results, active exclusions, "No baseline digest", the reasons why a scan is incomplete or the final result. `--verbose` also lists unchanged entries as `[OK]`. Giving both is a usage error, and neither changes JSON.
 
 ### 7.3 Exit codes
 
@@ -644,6 +716,8 @@ A scan exits 0 only if every path was compared successfully, apart from those th
 | Matches an exclusion of the baseline | Counted only | No effect |
 | Matches an exclusion given only to this scan | `[SKIP]` | 3 |
 
+`diff` follows the same table, and section 4.5 adds to it. The codes of `verify` are in section 4.4. A probable rename counts as a difference.
+
 With `--format json`, the full per-file result is written to standard output and the summary includes every condition that occurred, so scripts can see differences and errors together.
 
 ## 8. Technology stack
@@ -655,7 +729,7 @@ FIM is C17 built with CMake, using OpenSSL 3 for all cryptography and one vendor
 | Language | C17 | Avoid VLAs and `<threads.h>`, which MSVC does not fully support |
 | Cryptography | OpenSSL 3.x (EVP) | SHA-2, SHA-3 and Ed25519 from one library |
 | JSON | yyjson (vendored) | Fast, MIT-licensed, fuzzed upstream; cJSON is the fallback |
-| Unicode (Milestone 4) | Small vendored library such as utf8proc | Normalisation and case folding for warnings only |
+| Unicode | utf8proc (vendored) | Normalisation and case folding for warnings only |
 | BLAKE3 (later) | Official BLAKE3 C implementation | Vendored when added |
 | Build | CMake + CMakePresets | One build system; no separate Makefile |
 | Tests | CTest | Unit and integration suites |
@@ -755,7 +829,14 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Permissions changed | `[META]` |
 | Linux file capability added, changed or removed | `[META]`, exit 1 |
 | `xattr_names` of the baseline and the scan differ | Both lists in the summary, exit 3 |
-| File renamed, unique content | `[REN?]` |
+| File renamed, unique content | `[REN?]`, exit 1 |
+| File renamed and its permissions changed | `[REN?]` with the fields |
+| File renamed so that only case or normalisation differs | `[DEL]` + `[NEW]`, and a warning on macOS or across platforms |
+| `verify`: digest differs | Hash mismatch, exit 1 |
+| `verify`: file does not exist | File missing, exit 3 |
+| `verify`: malformed line and a mismatch | Both reported, exit 4 |
+| `diff` of baselines with different algorithms or options | Names what differs, exit 3 |
+| `--report` with the path of the baseline | Refused, exit 2, also with `--force` |
 | Several empty files renamed | `[DEL]` + `[NEW]`, no rename inferred |
 | Empty file | Valid digest (`sha256:e3b0c442...`) |
 | File larger than 4 GiB | Correct streaming digest |
@@ -792,7 +873,7 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 ### 13.3 Test infrastructure
 
 - Run the suite as an unprivileged user; root bypasses permission checks and hides failures.
-- Fuzz the baseline, signature and checksum-file parsers continuously, with a seed corpus in `tests/fuzz/`.
+- Fuzz the baseline, report, signature and checksum-file parsers continuously, with a seed corpus in `tests/fuzz/`.
 - Compare digests against known test vectors and against `sha256sum` output on generated files.
 
 ## 14. Distribution, licensing and repository
@@ -830,7 +911,7 @@ fim/
 │       ├── fs_posix.c   # Linux and macOS
 │       └── fs_win32.c
 ├── include/
-├── third_party/         # vendored yyjson, later BLAKE3
+├── third_party/         # vendored yyjson and utf8proc, later BLAKE3
 ├── tests/
 │   ├── unit/
 │   ├── integration/
@@ -898,7 +979,7 @@ All four open decisions from v0.1 are now resolved.
 | Default hash | SHA-256 |
 | Execution model | On demand, no background services |
 | Platforms | Linux, Windows, macOS from Milestone 1 |
-| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3; v1.0 at Milestone 6 |
+| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3, v0.4.0 at Milestone 4; v1.0 at Milestone 6 |
 
 ## Conclusion
 
