@@ -143,6 +143,12 @@ target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto utf8pr
 
 add_executable(fim src/main.c)
 target_link_libraries(fim PRIVATE fim_core)
+if(FIM_STATIC AND APPLE)
+  # The linker signs only the part for Apple silicon. This signature names nobody and needs no
+  # certificate, but macOS can then detect damage in both parts.
+  add_custom_command(TARGET fim POST_BUILD
+    COMMAND codesign --force --sign - $<TARGET_FILE:fim> VERBATIM)
+endif()
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
