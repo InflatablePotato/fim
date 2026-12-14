@@ -154,6 +154,8 @@ jobs:
         run: scripts/check-headers.sh
       - name: Check that the documents name the release key
         run: scripts/check-release-key.sh
+      - name: Check the man page
+        run: sudo apt-get update && sudo apt-get install -y mandoc && mandoc -T lint -W warning docs/fim.1
       - name: Check the scripts
         run: shellcheck scripts/*.sh
       - run: clang-format-18 --version
