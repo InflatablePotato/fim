@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "cli/output.h"
+#include "cli/terminal.h"
 #include "reporting/text.h"
 
 /* Finds out which object a path names. Returns false if there is none or it cannot be opened. */
@@ -58,7 +59,7 @@ fim_status fim_print_report_start(const fim_args *args, const fim_report *report
     fim_buffer warnings = {0};
     fim_text_warnings(&warnings, report, "fim: ");
     fim_status status = print_errors(&warnings);
-    if (status != FIM_OK || args->format != FIM_FORMAT_TEXT) {
+    if (status != FIM_OK || args->format != FIM_FORMAT_TEXT || args->quiet) {
         return status;
     }
     fim_buffer header = {0};
@@ -98,8 +99,8 @@ int fim_complete_report(const fim_args *args, const fim_report *report, fim_outp
         status = print_json(report);
     } else {
         fim_buffer text = {0};
-        fim_text_findings(&text, &report->findings, false);
-        fim_text_summary(&text, report, false);
+        fim_text_findings(&text, &report->findings, fim_use_color(args));
+        fim_text_summary(&text, report, args->quiet);
         status = fim_buffer_print(&text);
     }
     if (status != FIM_OK) {

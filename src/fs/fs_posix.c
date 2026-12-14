@@ -808,6 +808,17 @@ fim_status fim_fs_init(int *argc, char ***argv) {
     return FIM_OK;
 }
 
+bool fim_fs_is_terminal(FILE *stream) {
+    int fd = fileno(stream);
+    const char *type = getenv("TERM");
+    return fd >= 0 && isatty(fd) == 1 && type != NULL && strcmp(type, "dumb") != 0;
+}
+
+bool fim_fs_has_environment(const char *name) {
+    const char *value = getenv(name);
+    return value != NULL && value[0] != '\0';
+}
+
 fim_status fim_fs_set_binary_stdout(void) {
     return FIM_OK;
 }

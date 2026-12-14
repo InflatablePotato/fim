@@ -35,6 +35,9 @@ typedef struct {
     const char *hash; /* valid for fim_checksum_from_text */
     const char *checksum_file;
     bool ignore_missing;
+    bool quiet;
+    bool verbose;
+    bool no_color;
     fim_format format; /* of standard output */
     bool follow_symlinks;
     bool cross_mounts;

@@ -306,7 +306,7 @@ static void add_scan_exclusions(fim_buffer *b, const fim_report *report) {
     }
 }
 
-static void add_active_exclusions(fim_buffer *b, const fim_baseline_options *options) {
+void fim_text_active_exclusions(fim_buffer *b, const fim_baseline_options *options) {
     if (options->exclude_count + options->exclude_file_count > 0) {
         add_exclusions(b, options);
     }
@@ -317,9 +317,9 @@ void fim_text_summary(fim_buffer *b, const fim_report *report, bool quiet) {
         fim_buffer_add(b, "\n"); /* between the list and the summary */
     }
     if (quiet) { /* the header, which is missing, has them otherwise */
-        add_active_exclusions(b, &report->old.baseline->options);
+        fim_text_active_exclusions(b, &report->old.baseline->options);
         if (report->is_diff) {
-            add_active_exclusions(b, &report->new.baseline->options);
+            fim_text_active_exclusions(b, &report->new.baseline->options);
         }
     } else {
         add_counts(b, report);

@@ -6,8 +6,9 @@
 #include "cli/baseline_file.h"
 #include "cli/commands.h"
 #include "cli/output.h"
+#include "cli/terminal.h"
 #include "core/hash_file.h"
-#include "reporting/buffer.h"
+#include "reporting/text.h"
 #include "verification/checksum_file.h"
 
 typedef enum { VERIFIED, MISMATCH, MISSING, INACCESSIBLE, INVALID, RESULT_COUNT } verify_result;
@@ -17,12 +18,16 @@ static const struct {
     const char *text;
     const char *column; /* in the summary */
     int exit_code;
+    fim_result color; /* gets the colour of this result */
 } results[RESULT_COUNT] = {
-    [VERIFIED] = {"verified", "Verified", "Verified", FIM_EXIT_OK},
-    [MISMATCH] = {"mismatch", "Hash mismatch", "Mismatch", FIM_EXIT_DIFFERENCES},
-    [MISSING] = {"missing", "File missing", "Missing", FIM_EXIT_IO},
-    [INACCESSIBLE] = {"inaccessible", "File inaccessible", "Inaccessible", FIM_EXIT_IO},
-    [INVALID] = {"invalid", "Invalid expected checksum", "Invalid", FIM_EXIT_BASELINE},
+    [VERIFIED] = {"verified", "Verified", "Verified", FIM_EXIT_OK, FIM_RESULT_OK},
+    [MISMATCH] = {"mismatch", "Hash mismatch", "Mismatch", FIM_EXIT_DIFFERENCES,
+                  FIM_RESULT_MODIFIED},
+    [MISSING] = {"missing", "File missing", "Missing", FIM_EXIT_IO, FIM_RESULT_ERROR},
+    [INACCESSIBLE] = {"inaccessible", "File inaccessible", "Inaccessible", FIM_EXIT_IO,
+                      FIM_RESULT_ERROR},
+    [INVALID] = {"invalid", "Invalid expected checksum", "Invalid", FIM_EXIT_BASELINE,
+                 FIM_RESULT_ERROR},
 };
 
 typedef struct {
@@ -31,6 +36,7 @@ typedef struct {
     uint64_t counts[RESULT_COUNT];
     uint64_t ignored;
     int exit_code;
+    bool color;
     fim_json_writer json; /* used only for FIM_FORMAT_JSON */
     yyjson_mut_val *entries;
 } verify_run;
@@ -116,7 +122,10 @@ static fim_status print_outcome(const verify_run *run, const outcome *o) {
     } else {
         fim_buffer_add_name(&text, run->args->checksum_file);
     }
-    fim_buffer_format(&text, ": %s", results[o->result].text);
+    fim_buffer_add(&text, ": ");
+    fim_text_color(&text, results[o->result].color, run->color);
+    fim_buffer_add(&text, results[o->result].text);
+    fim_text_color_end(&text, run->color);
     if (o->result == INVALID) {
         fim_buffer_format(&text, " (line %" PRIu64 "%s)", expected->line,
                           expected->name == NULL ? ", malformed"
@@ -169,22 +178,24 @@ static fim_status verify_one(verify_run *run, const fim_checksum *expected) {
     }
     run->counts[o.result]++;
     run->exit_code = fim_exit_code_worst(run->exit_code, results[o.result].exit_code);
-    return run->args->format == FIM_FORMAT_JSON ? add_outcome(run, &o) : print_outcome(run, &o);
+    if (run->args->format == FIM_FORMAT_JSON) {
+        return add_outcome(run, &o);
+    }
+    return run->args->quiet && o.result == VERIFIED ? FIM_OK : print_outcome(run, &o);
 }
 
 static fim_status print_summary(const verify_run *run) {
     fim_buffer text = {0};
-    if (run->args->checksum_file != NULL) {
+    if (run->args->checksum_file != NULL && !run->args->quiet) {
         fim_buffer_add(&text, "\n");
         for (int i = 0; i < RESULT_COUNT; i++) {
             fim_buffer_format(&text, "%s%s %" PRIu64, i == 0 ? "" : " \xC2\xB7 ", results[i].column,
                               run->counts[i]);
         }
         fim_buffer_add(&text, "\n");
-        if (run->args->ignore_missing) {
-            fim_buffer_format(&text, "Ignored, because they are missing: %" PRIu64 "\n",
-                              run->ignored);
-        }
+    }
+    if (run->args->ignore_missing) {
+        fim_buffer_format(&text, "Ignored, because they are missing: %" PRIu64 "\n", run->ignored);
     }
     const char *found = run->counts[MISMATCH] > 0 ? "MISMATCH FOUND" : "NO MISMATCH";
     if (run->exit_code == FIM_EXIT_OK) {
@@ -231,6 +242,7 @@ static fim_status print_json(verify_run *run) {
 
 static int verify_all(const fim_args *args, const fim_checksums *checksums) {
     verify_run run = {.args = args,
+                      .color = fim_use_color(args),
                       .open = {.follow_symlinks = args->follow_symlinks,
                                .include_offline = args->include_offline}};
     bool json = args->format == FIM_FORMAT_JSON;

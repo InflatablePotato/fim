@@ -7,6 +7,7 @@
 #include "cli/baseline_file.h"
 #include "cli/commands.h"
 #include "cli/output.h"
+#include "cli/terminal.h"
 #include "core/clock.h"
 #include "core/exclude.h"
 #include "core/interrupt.h"
@@ -217,12 +218,18 @@ static fim_status print_summary(const fim_args *args, const fim_baseline *baseli
     const fim_baseline_counts *counts = &baseline->counts;
     uint64_t hashed = counts->hashed;
     uint64_t skipped = counts->skipped[FIM_SKIP_PLACEHOLDER] + counts->skipped[FIM_SKIP_PSEUDO_FS];
-    (void)printf("%-13s%" PRIu64 "\n", "Files found:", hashed + skipped + counts->errors);
-    (void)printf("%-13s%" PRIu64 "\n", "Hashed:", hashed);
-    (void)printf("%-13s%" PRIu64 "\n", "Errors:", counts->errors);
-    (void)printf("%-13s%" PRIu64 " (placeholder %" PRIu64 ", pseudo-filesystem %" PRIu64 ")\n",
-                 "Skipped:", skipped, counts->skipped[FIM_SKIP_PLACEHOLDER],
-                 counts->skipped[FIM_SKIP_PSEUDO_FS]);
+    if (!args->quiet) {
+        (void)printf("%-13s%" PRIu64 "\n", "Files found:", hashed + skipped + counts->errors);
+        (void)printf("%-13s%" PRIu64 "\n", "Hashed:", hashed);
+    }
+    if (!args->quiet || counts->errors > 0) {
+        (void)printf("%-13s%" PRIu64 "\n", "Errors:", counts->errors);
+    }
+    if (!args->quiet || skipped > 0) { /* quiet or not, what has no digest is never hidden */
+        (void)printf("%-13s%" PRIu64 " (placeholder %" PRIu64 ", pseudo-filesystem %" PRIu64 ")\n",
+                     "Skipped:", skipped, counts->skipped[FIM_SKIP_PLACEHOLDER],
+                     counts->skipped[FIM_SKIP_PSEUDO_FS]);
+    }
     (void)printf("%-13s%s written to ",
                  "Result:", counts->errors == 0 ? "complete baseline" : "PARTIAL baseline");
     fim_status status = fim_print_text(args->output);
@@ -256,15 +263,21 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
     if (status == FIM_OK) {
         subject = "standard output";
         fim_buffer header = {0};
-        fim_buffer_add(&header, "Creating baseline...\n");
-        fim_text_field(&header, "Target:", absolute);
-        fim_text_field(&header, "Algorithm:", fim_algorithm_label(baseline.algorithm));
-        fim_text_options(&header, &baseline.options);
+        if (args->quiet) {
+            fim_text_active_exclusions(&header, &baseline.options);
+        } else {
+            fim_buffer_add(&header, "Creating baseline...\n");
+            fim_text_field(&header, "Target:", absolute);
+            fim_text_field(&header, "Algorithm:", fim_algorithm_label(baseline.algorithm));
+            fim_text_options(&header, &baseline.options);
+        }
         status = fim_buffer_print(&header);
     }
     if (status == FIM_OK) {
         subject = args->files[0];
+        fim_progress_start(args);
         status = fim_walk(root, options, record_entry, &run);
+        fim_progress_stop();
     }
     if (status == FIM_OK) {
         subject = args->output;

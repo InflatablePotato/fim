@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "baseline/baseline.h"
+#include "cli/terminal.h"
 #include "core/path.h"
 #include "fs/fs.h"
 
@@ -68,6 +69,7 @@ static const char *status_label(fim_status status) {
 }
 
 void fim_print_error(const char *name, fim_status status) {
+    fim_progress_clear();
     char *escaped;
     if (fim_escape_name(name, &escaped) == FIM_OK) {
         (void)fprintf(stderr, "fim: %s%s: %s\n", status_label(status), escaped,
@@ -117,6 +119,7 @@ const char *fim_operand_error_name(fim_status error) {
 }
 
 void fim_print_message(const char *name, const char *message) {
+    fim_progress_clear();
     char *escaped = NULL;
     if (name != NULL && fim_escape_name(name, &escaped) == FIM_OK) {
         (void)fprintf(stderr, "fim: %s: %s\n", escaped, message);

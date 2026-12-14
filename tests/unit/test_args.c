@@ -137,6 +137,15 @@ static void test_baseline_commands(void) {
     check_usage_error(PARSE("scan", "-b", "x", "--max-depth=1"),
                       "option is taken from the baseline", "--max-depth=1");
 
+    CHECK(PARSE("scan", "-b", "x", "-q", "--no-color") == FIM_OK);
+    CHECK(args.quiet && !args.verbose && args.no_color);
+    CHECK(PARSE("diff", "a", "b", "--verbose") == FIM_OK && args.verbose && !args.no_color);
+    check_usage_error(PARSE("scan", "-b", "x", "-q", "-v"),
+                      "--quiet and --verbose exclude each other", NULL);
+    check_usage_error(PARSE("init", "-o", "x", "a", "-v"), "option not accepted by this command",
+                      "-v");
+    CHECK(PARSE("hash", "--no-color", "x") == FIM_OK && args.no_color);
+
     CHECK(PARSE("info", "x.fim") == FIM_OK && args.command == FIM_COMMAND_INFO);
     CHECK_STR(args.baseline, "x.fim");
     check_usage_error(PARSE("info"), "no baseline given", NULL);

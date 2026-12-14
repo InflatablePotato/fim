@@ -214,7 +214,7 @@ static fim_status describe_diff(const fim_args *args, const fim_baseline *old,
     report->is_diff = true;
     report->new.baseline = new;
     report->platform = new->platform;
-    report->includes_unchanged = args->format == FIM_FORMAT_JSON;
+    report->includes_unchanged = args->format == FIM_FORMAT_JSON || args->verbose;
     report->entries_with_streams = old->counts.with_streams + new->counts.with_streams;
     report->other_platform = old->platform != new->platform;
     report->different_algorithms = old->algorithm != new->algorithm;

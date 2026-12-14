@@ -82,11 +82,13 @@ add_library(fim_core STATIC
   src/cli/commands.c
   src/cli/output.c
   src/cli/report_file.c
+  src/cli/terminal.c
   src/core/clock.c
   src/core/exclude.c
   src/core/hash_file.c
   src/core/interrupt.c
   src/core/path.c
+  src/core/progress.c
   src/core/similar.c
   src/core/status.c
   src/core/walk.c

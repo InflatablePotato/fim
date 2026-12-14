@@ -8,6 +8,7 @@
 #include "cli/commands.h"
 #include "cli/output.h"
 #include "cli/report_file.h"
+#include "cli/terminal.h"
 #include "core/exclude.h"
 #include "core/walk.h"
 #include "reporting/report.h"
@@ -52,7 +53,7 @@ static fim_status compare_object(void *context, const fim_walk_entry *object) {
 static void print_partial_results(const fim_args *args, fim_comparison *comparison) {
     if (args->format == FIM_FORMAT_TEXT) {
         fim_buffer text = {0};
-        fim_text_findings(&text, fim_compare_findings(comparison), false);
+        fim_text_findings(&text, fim_compare_findings(comparison), fim_use_color(args));
         (void)fim_buffer_print(&text); /* the scan has failed already */
     }
 }
@@ -78,7 +79,7 @@ static fim_status describe_scan(const fim_args *args, const fim_baseline *baseli
     }
     report->scan_exclude_icase = args->exclude_ignore_case;
     report->platform = fim_fs_platform();
-    report->includes_unchanged = args->format == FIM_FORMAT_JSON;
+    report->includes_unchanged = args->format == FIM_FORMAT_JSON || args->verbose;
     report->entries_with_streams = baseline->counts.with_streams;
     report->other_platform = baseline->platform != report->platform;
     report->other_target = strcmp(target, baseline->root) != 0;
@@ -94,7 +95,9 @@ static fim_status compare_tree(const fim_args *args, const fim_node *root, scan_
         return status;
     }
     *subject = report->target;
+    fim_progress_start(args);
     status = fim_walk(root, run->options, compare_object, run);
+    fim_progress_stop();
     if (status == FIM_OK) {
         status = fim_compare_finish(run->comparison);
     } else {

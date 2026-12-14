@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "core/status.h"
 
@@ -190,6 +191,12 @@ fim_status fim_fs_host_name(char **name);
  */
 fim_status fim_fs_init(int *argc, char ***argv);
 void fim_fs_args_free(int argc, char **argv);
+
+/* Tells whether a standard stream is a terminal that can show colours, and makes it do so. */
+bool fim_fs_is_terminal(FILE *stream);
+
+/* Tells whether an environment variable is set and not empty. */
+bool fim_fs_has_environment(const char *name);
 
 /* Stops Windows from changing line ends on standard output, before anything is written to it. */
 fim_status fim_fs_set_binary_stdout(void);

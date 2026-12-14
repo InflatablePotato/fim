@@ -22,7 +22,10 @@ typedef enum {
     OPTION_REPORT,
     OPTION_HASH,
     OPTION_CHECKSUM_FILE,
-    OPTION_IGNORE_MISSING
+    OPTION_IGNORE_MISSING,
+    OPTION_QUIET,
+    OPTION_VERBOSE,
+    OPTION_NO_COLOR
 } option_id;
 
 /* The commands that accept an option. */
@@ -33,7 +36,8 @@ enum {
     FOR_INFO = 8,
     FOR_VERIFY = 16,
     FOR_DIFF = 32,
-    FOR_EXPORT = 64
+    FOR_EXPORT = 64,
+    FOR_ALL = 127
 };
 
 typedef struct {
@@ -62,6 +66,9 @@ static const option options[] = {
     {OPTION_HASH, NULL, "--hash", true, FOR_VERIFY},
     {OPTION_CHECKSUM_FILE, NULL, "--checksum-file", true, FOR_VERIFY},
     {OPTION_IGNORE_MISSING, NULL, "--ignore-missing", false, FOR_VERIFY},
+    {OPTION_QUIET, "-q", "--quiet", false, FOR_INIT | FOR_SCAN | FOR_VERIFY | FOR_DIFF},
+    {OPTION_VERBOSE, "-v", "--verbose", false, FOR_SCAN | FOR_DIFF},
+    {OPTION_NO_COLOR, NULL, "--no-color", false, FOR_ALL},
 };
 
 static const struct {
@@ -218,6 +225,15 @@ static fim_status apply_option(option_id id, const char *value, fim_args *args,
     case OPTION_IGNORE_MISSING:
         args->ignore_missing = true;
         break;
+    case OPTION_QUIET:
+        args->quiet = true;
+        break;
+    case OPTION_VERBOSE:
+        args->verbose = true;
+        break;
+    case OPTION_NO_COLOR:
+        args->no_color = true;
+        break;
     }
     return FIM_OK;
 }
@@ -330,6 +346,9 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     }
     if (args->command == FIM_COMMAND_SCAN && args->baseline == NULL) {
         return usage_error(error, "no baseline given (use --baseline)", NULL);
+    }
+    if (args->quiet && args->verbose) {
+        return usage_error(error, "--quiet and --verbose exclude each other", NULL);
     }
     if (args->format == FIM_FORMAT_CSV && args->command != FIM_COMMAND_EXPORT) {
         return usage_error(error, "this command cannot write the format", "csv");

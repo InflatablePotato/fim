@@ -10,6 +10,8 @@ void fim_text_field(fim_buffer *b, const char *label, const char *text);
 
 /* Two lines: the exclusions and the other options of a baseline. */
 void fim_text_options(fim_buffer *b, const fim_baseline_options *options);
+/* The first of these lines, only if something is excluded. */
+void fim_text_active_exclusions(fim_buffer *b, const fim_baseline_options *options);
 void fim_text_no_digest(fim_buffer *b, const fim_baseline_counts *counts);
 
 /* Everything that "fim info" shows about a baseline. */

@@ -1126,6 +1126,18 @@ fim_status fim_fs_init(int *argc, char ***argv) {
     return FIM_OK;
 }
 
+bool fim_fs_is_terminal(FILE *stream) {
+    HANDLE handle = GetStdHandle(stream == stdout ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    DWORD mode;
+    return handle != NULL && handle != INVALID_HANDLE_VALUE && GetConsoleMode(handle, &mode) &&
+           ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 ||
+            SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING));
+}
+
+bool fim_fs_has_environment(const char *name) {
+    return GetEnvironmentVariableA(name, NULL, 0) > 1; /* with the terminator */
+}
+
 fim_status fim_fs_set_binary_stdout(void) {
     return _setmode(_fileno(stdout), _O_BINARY) == -1 ? FIM_ERR_IO : FIM_OK;
 }

@@ -7,6 +7,14 @@ int64_t fim_clock_now(void) {
     return (int64_t)time(NULL);
 }
 
+int64_t fim_clock_milliseconds(void) {
+    struct timespec now;
+    if (timespec_get(&now, TIME_UTC) == 0) {
+        return 0;
+    }
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static void put_digits(char *out, int count, int64_t number) {
     for (int i = count - 1; i >= 0; i--) {
         out[i] = (char)('0' + number % 10);

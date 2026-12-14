@@ -11,7 +11,10 @@ import stat
 import subprocess
 import unittest
 
-from baseline_cases import LINUX, MACOS, PLATFORM, WINDOWS, XATTR_NAMES, sha256
+if os.name != "nt":
+    import pty
+
+from baseline_cases import LINUX, MACOS, NO_DIGEST, PLATFORM, WINDOWS, XATTR_NAMES, sha256
 
 LABELS = {
     "ok": "[OK]",
@@ -1116,3 +1119,132 @@ class ReportCases:
             no_digest={"error": 0, "cloud_placeholder": 0, "pseudo_filesystem": 0},
         )
         self.assertEqual(document["baseline"], expected)
+
+    # Less, more and coloured output
+
+    def test_scan_quiet(self):
+        self.make_differences()
+        args = ["scan", "-b", "base.fim", "-e", "*.tmp"]
+        _, normal, _ = self.run_fim(*args)
+        code, stdout, stderr = self.run_fim(*args, "--quiet")
+        self.assertEqual((code, stderr), (3, ""))
+        results = normal[normal.index("[") :].split("\n\n")[0]
+        self.assertEqual(
+            stdout,
+            results + "\n\n"
+            "Excluded by this scan: 1 by *.tmp\n"
+            "(New files inside excluded directories are not counted.)\n"
+            + NO_DIGEST.format(0, 0, 0, 0)
+            + "Result: INCOMPLETE, DIFFERENCES FOUND (exit 3)\n",
+        )
+
+    def test_scan_quiet_shows_exclusions(self):
+        """Exclusions are where a change could be hidden, so even a quiet scan names them."""
+        self.make_tree()
+        self.write("root/a.tmp", b"")
+        self.init("-e", "*.tmp")
+        code, stdout, _ = self.run_fim("scan", "-b", "base.fim", "-q")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            stdout,
+            "Exclusions:  *.tmp\nExcluded by the baseline: 1\n" + NO_DIGEST.format(0, 0, 0, 0)
+            + "Result: NO DIFFERENCES (exit 0)\n",
+        )
+
+    def test_scan_and_diff_verbose(self):
+        self.make_tree()
+        self.init()
+        self.rewrite_file("root/dir-x", b"y")
+        lines = ["[OK]   .hidden", "[OK]   dir", "[MOD]  dir-x", "[OK]   dir/file", "[OK]   empty"]
+        self.scan(lines, 1, "--verbose", "--report", "report.json")
+        report = self.load("report.json")
+        self.check_report(report)
+        self.assertEqual(len(report["entries"]), 1)  # only the text has more
+        lines[2] = "[OK]   dir-x"
+        self.diff(lines, 0, "-v", old="base.fim", new="base.fim")
+
+    def test_json_ignores_verbosity(self):
+        self.make_tree()
+        self.init()
+        outputs = []
+        for option in ([], ["--quiet"], ["--verbose"]):
+            document = self.run_json("diff", "base.fim", "base.fim", *option)
+            del document["started"], document["finished"]
+            outputs.append(document)
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0], outputs[2])
+
+    def test_init_quiet(self):
+        self.make_tree()
+        stdout = self.init("-q", "-e", "*.tmp")
+        self.assertEqual(
+            stdout,
+            "Exclusions:  *.tmp\nResult:      complete baseline written to base.fim\n"
+            f"Baseline ID: {self.load()['id']}\n",
+        )
+
+    def test_verify_quiet(self):
+        self.write("good", b"good")
+        digest = sha256(b"good")[7:]
+        self.verify([], 0, "-q", checksums=f"{digest}  good\n")
+        lines = ["gone: File missing", "Result: INCOMPLETE, NO MISMATCH (exit 3)"]
+        self.verify(lines, 3, "-q", checksums=f"{digest}  good\n{digest}  gone\n")
+
+    def run_in_terminal(self, *args, stream="stdout", **environment):
+        """Runs fim with one stream connected to a terminal; returns what that received."""
+        env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+        env.update({"TERM": "xterm", **environment})
+        controller, terminal = pty.openpty()
+        streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, stream: terminal}
+        with subprocess.Popen([self.fim, *args], cwd=self.dir, env=env, **streams) as process:
+            os.close(terminal)
+            received = b""
+            while True:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:  # Linux reports the end this way
+                    break
+                if not chunk:
+                    break
+                received += chunk
+            process.wait(timeout=60)
+        os.close(controller)
+        return received.replace(b"\r\n", b"\n").decode("utf-8")
+
+    @unittest.skipIf(WINDOWS, "Python cannot create a terminal")
+    def test_color(self):
+        self.make_tree()
+        self.init()
+        self.rewrite_file("root/dir-x", b"y")
+        scan = ["scan", "-b", "base.fim"]
+        colored = self.run_in_terminal(*scan)
+        self.assertIn("\n\x1b[31m[MOD]\x1b[0m  dir-x\n", colored)
+        _, plain, _ = self.run_fim(*scan)
+        self.assertEqual(re.sub("\x1b\\[[0-9;]*m", "", colored), plain)
+        self.assertEqual(self.run_in_terminal(*scan, "--no-color"), plain)
+        self.assertEqual(self.run_in_terminal(*scan, NO_COLOR="1"), plain)
+        self.assertEqual(self.run_in_terminal(*scan, NO_COLOR=""), colored)
+        self.assertEqual(self.run_in_terminal(*scan, TERM="dumb"), plain)
+        self.write("SUMS", f"{sha256(b'y')[7:]}  root/dir-x\n".encode())
+        verify = ["verify", "--checksum-file", "SUMS"]
+        self.assertIn("root/dir-x: \x1b[32mVerified\x1b[0m\n", self.run_in_terminal(*verify))
+
+    def test_no_escapes_in_pipe(self):
+        self.make_differences()
+        environment = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+        _, stdout, stderr = self.run_fim("scan", "-b", "base.fim", env=environment)
+        self.assertNotIn("\x1b", stdout + stderr)
+        self.assertNotIn("Scanning...", stdout + stderr)
+
+    @unittest.skipIf(WINDOWS, "Python cannot create a terminal")
+    def test_progress(self):
+        """A scan that takes more than a second shows a line, and then removes it."""
+        self.mkdir("root")
+        with open(self.path("root/large"), "wb") as file:
+            file.truncate(8 * 10**9)  # sparse, so it takes no space
+        init = ["init", "root", "-o", "base.fim", "--force"]
+        received = self.run_in_terminal(*init, stream="stderr")
+        lines = re.findall(r"Scanning\.\.\. 1 files, [0-9.]+ [KMG]?B", received)
+        self.assertGreater(len(lines), 0, received)
+        self.assertRegex(received, r"\r +\r\Z")
+        self.assertEqual(self.run_in_terminal(*init, "--quiet", stream="stderr"), "")
