@@ -338,7 +338,8 @@ Design:
 - `sign` signs only a valid baseline, and shows its ID, date, host and root.
 - The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL; anything else, or no terminal and neither option, is a usage error. `keygen --no-passphrase` writes an unencrypted key.
 - FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
-- A key that cannot be used, for whatever reason, is exit code 3. Exit code 5 always means that the signature does not vouch for the baseline.
+- On POSIX, the private key has mode 600. The public key and the signature have mode 644, whatever the umask is, so that other accounts can verify; the baseline itself stays readable only by its owner (section 4.2). On Windows, only the user can read the private key, and the other files inherit the permissions of their directory.
+- A wrong passphrase is exit code 5. An encrypted key that is damaged can look the same. A key that cannot be used for another reason, such as its permissions or its type, is exit code 3.
 
 Hashing and signing are different operations: a hash identifies content; a signature proves who produced it and that it has not changed, provided the private key stays protected.
 
@@ -721,7 +722,7 @@ The `-r/--recursive` flag from v0.1 is removed because recursion is the default.
 | 2 | Invalid arguments or usage |
 | 3 | Filesystem or I/O errors during the operation |
 | 4 | Baseline, manifest or checksum-file error, or not the baseline that `--expect-id` or `--not-before` allows |
-| 5 | Signature verification failure; only with `--pubkey` |
+| 5 | Signature verification failure (only with `--pubkey`), or a wrong passphrase for the private key |
 
 Precedence: usage errors (2) are reported before any work starts. After that, the most serious condition wins: **5 > 4 > 3 > 1 > 0**. A scan with any `[ERR]` or `[CHG]` entry exits 3, even if differences were also found, because some paths were not checked.
 
@@ -882,6 +883,8 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | Signature file present, without `--pubkey` | Warning; the exit code does not change |
 | Older signed baseline with `--expect-id` or `--not-before` | Rejected, exit 4 |
 | Private key that other users can read | Refused, exit 3 |
+| Wrong passphrase for the private key | Exit 5, no signature written |
+| Modes of new files on POSIX | Private key and baseline 600, public key and signature 644 |
 | Alternate data stream added, removed or changed (Windows) | `[MOD]` with its name and size, exit 1 |
 | Malformed or truncated baseline | Baseline error, exit 4 |
 | Baseline containing `../` or absolute paths | Rejected, exit 4 |

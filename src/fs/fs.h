@@ -185,12 +185,19 @@ fim_status fim_fs_check_private(const fim_node *node);
  * If path names an existing file in another spelling, such as "A" for "a" where case does not
  * matter, the file keeps the name that it has.
  *
- * On POSIX only the owner can ever read the file. On Windows it inherits the permissions of the
- * directory, unless owner_only is set.
+ * Nobody but the owner can read the file before it is complete.
  */
 typedef struct fim_output fim_output;
 
-fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output);
+/* Who can read a new file. On Windows, the last two inherit the permissions of the directory. */
+typedef enum {
+    FIM_OUTPUT_PRIVATE,  /* only the owner, on every platform */
+    FIM_OUTPUT_BASELINE, /* on POSIX only the owner */
+    FIM_OUTPUT_PUBLIC    /* on POSIX everyone (mode 644), whatever the umask is */
+} fim_output_access;
+
+fim_status fim_output_open(const char *path, bool replace, fim_output_access access,
+                           fim_output **output);
 
 /* The open directory that will contain the file. */
 const fim_node *fim_output_directory(const fim_output *output);

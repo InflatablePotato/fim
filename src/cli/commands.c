@@ -86,7 +86,7 @@ static const char usage_options[] =
     "Exit codes: 0 success or no differences, 1 differences found, 2 invalid usage,\n"
     "            3 file or I/O error, or not everything was checked,\n"
     "            4 invalid or unexpected baseline, report or checksum file,\n"
-    "            5 the signature is missing or not valid\n";
+    "            5 the signature is missing or not valid, or the passphrase is wrong\n";
 
 static int usage_failure(const fim_args_error *error) {
     char *escaped = NULL;

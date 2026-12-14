@@ -311,7 +311,7 @@ int fim_run_init(const fim_args *args) {
         }
     }
     fim_output *output;
-    fim_status status = fim_output_open(args->output, args->force, false, &output);
+    fim_status status = fim_output_open(args->output, args->force, FIM_OUTPUT_BASELINE, &output);
     if (status != FIM_OK) {
         fim_print_message(args->output, fim_status_message(status));
         return fim_status_exit_code(status);

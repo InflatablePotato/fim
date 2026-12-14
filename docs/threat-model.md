@@ -35,7 +35,7 @@ Everything below follows from that.
 | Exit 0 with `Signature: none` or `not checked` | The same, if nobody has changed the baseline. FIM cannot know that |
 | Exit 1 | The differences are real. FIM does not judge whether they are malicious |
 | Exit 3 | Something was not checked. The summary says what |
-| Exit 5 | The signature does not vouch for this baseline. Nothing in the baseline was used, and nothing was scanned |
+| Exit 5 of `scan`, `diff`, `info` or `check-sig` | The signature does not vouch for this baseline. Nothing in the baseline was used, and nothing was scanned |
 
 A signature says who approved a baseline, not that the system was clean at that time. A baseline of a system
 that was already compromised records the compromise as normal.

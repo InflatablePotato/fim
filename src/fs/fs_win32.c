@@ -1161,14 +1161,15 @@ static fim_status open_output_directory(const char *path, fim_output *output) {
     return status;
 }
 
-fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output) {
+fim_status fim_output_open(const char *path, bool replace, fim_output_access access,
+                           fim_output **output) {
     *output = NULL;
     fim_output *result = calloc(1, sizeof *result);
     if (result == NULL) {
         return FIM_ERR_NO_MEMORY;
     }
     result->replace = replace;
-    fim_status status = owner_only ? make_owner_only(&result->security) : FIM_OK;
+    fim_status status = access == FIM_OUTPUT_PRIVATE ? make_owner_only(&result->security) : FIM_OK;
     if (status == FIM_OK) {
         status = open_output_directory(path, result);
     }

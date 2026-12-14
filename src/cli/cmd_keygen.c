@@ -31,8 +31,8 @@ static int fail(const char *subject, fim_status status) {
 }
 
 /* A key is never replaced, because a lost one cannot be recovered. */
-static int open_file(const char *path, bool is_private, fim_output **file) {
-    fim_status status = fim_output_open(path, false, is_private, file);
+static int open_file(const char *path, fim_output_access access, fim_output **file) {
+    fim_status status = fim_output_open(path, false, access, file);
     if (status == FIM_ERR_EXISTS) {
         fim_print_message(path, "already exists, and keygen never replaces a file");
         return FIM_EXIT_USAGE;
@@ -116,9 +116,9 @@ int fim_run_keygen(const fim_args *args) {
     /* Both before anything is asked or made. */
     fim_output *private_file = NULL;
     fim_output *public_file = NULL;
-    int exit_code = open_file(args->output, true, &private_file);
+    int exit_code = open_file(args->output, FIM_OUTPUT_PRIVATE, &private_file);
     if (exit_code == FIM_EXIT_OK) {
-        exit_code = open_file(public_path, false, &public_file);
+        exit_code = open_file(public_path, FIM_OUTPUT_PUBLIC, &public_file);
     }
     if (exit_code == FIM_EXIT_OK) {
         exit_code = make_keys(args, public_path, private_file, public_file);

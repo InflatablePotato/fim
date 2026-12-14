@@ -563,6 +563,7 @@ struct fim_output {
     fim_node directory;
     char *name;
     bool replace;
+    bool is_public;
 };
 
 /* Splits a path into the directory to open, which the caller frees, and the name of the file. */
@@ -649,8 +650,8 @@ static fim_status check_output(fim_output *output) {
     return status;
 }
 
-fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_output **output) {
-    (void)owner_only; /* always */
+fim_status fim_output_open(const char *path, bool replace, fim_output_access access,
+                           fim_output **output) {
     *output = NULL;
     char *directory = NULL;
     const char *name;
@@ -664,6 +665,7 @@ fim_status fim_output_open(const char *path, bool replace, bool owner_only, fim_
         return FIM_ERR_NO_MEMORY;
     }
     result->replace = replace;
+    result->is_public = access == FIM_OUTPUT_PUBLIC;
     result->name = strdup(name);
     status = result->name == NULL
                  ? FIM_ERR_NO_MEMORY
@@ -750,6 +752,10 @@ fim_status fim_output_commit(fim_output *output, const void *data, size_t size) 
         return status;
     }
     status = write_all(fd, data, size);
+    if (status == FIM_OK && output->is_public) {
+        /* A filesystem such as FAT can refuse. The file is then only less readable than wanted. */
+        (void)fchmod(fd, 0644);
+    }
     if (status == FIM_OK) {
         status = flush_to_disk(fd);
     }

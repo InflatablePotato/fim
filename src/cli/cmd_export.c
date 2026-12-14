@@ -132,7 +132,7 @@ int fim_run_export(const fim_args *args) {
             fim_print_message(args->output, "the output would replace the file that is being read");
             return FIM_EXIT_USAGE;
         }
-        fim_status status = fim_output_open(args->output, args->force, true, &output);
+        fim_status status = fim_output_open(args->output, args->force, FIM_OUTPUT_PRIVATE, &output);
         if (status != FIM_OK) {
             fim_print_message(args->output, fim_status_message(status));
             return fim_status_exit_code(status);

@@ -47,7 +47,7 @@ int fim_open_report_file(const fim_args *args, const char *const *inputs, size_t
         fim_print_message(args->report, "the report would replace a file that is being read");
         return FIM_EXIT_USAGE;
     }
-    fim_status status = fim_output_open(args->report, args->force, true, file);
+    fim_status status = fim_output_open(args->report, args->force, FIM_OUTPUT_PRIVATE, file);
     if (status != FIM_OK) {
         fim_print_message(args->report, fim_status_message(status));
     }

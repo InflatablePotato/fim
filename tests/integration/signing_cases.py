@@ -116,6 +116,25 @@ class SigningCases:
         self.assertTrue(os.path.exists(self.path("other.pub")))
         self.assertTrue(self.read("other").startswith(b"-----BEGIN PRIVATE KEY-----"))
 
+    @unittest.skipIf(WINDOWS, "Windows has no mode bits")
+    def test_modes(self):
+        """Others can verify but not sign, whatever the umask of the user is."""
+        self.make_tree()
+        for umask in (0o077, 0o022, 0o000):
+            with self.subTest(umask=oct(umask)):
+                previous = os.umask(umask)
+                try:
+                    self.init("--force")
+                    self.keygen(f"{umask}.key")
+                    self.sign("base.fim", "--force", key=f"{umask}.key")
+                finally:
+                    os.umask(previous)
+                modes = {
+                    name: stat.S_IMODE(os.stat(self.path(name)).st_mode)
+                    for name in (f"{umask}.key", f"{umask}.pub", "base.fim", "base.fim.sig")
+                }
+                self.assertEqual(list(modes.values()), [0o600, 0o644, 0o600, 0o644], modes)
+
     def test_keygen_never_replaces(self):
         self.mkdir("sub")
         for name in ("a.key", "b.pub"):
@@ -148,9 +167,9 @@ class SigningCases:
         signature = self.read("base.fim.sig")
         wrong = "fim: signing.key: wrong passphrase\n"
         code, _, stderr = self.run_fim(*sign, "--passphrase-env", "FIM_TEST_WRONG", env=env)
-        self.assertEqual((code, stderr), (3, wrong))
+        self.assertEqual((code, stderr), (5, wrong))
         code, _, stderr = self.run_fim(*sign, "--passphrase-file", "two")
-        self.assertEqual((code, stderr), (3, wrong))
+        self.assertEqual((code, stderr), (5, wrong))
         self.assertEqual(self.read("base.fim.sig"), signature)
 
     def test_invalid_passphrases(self):
@@ -367,6 +386,7 @@ class SigningCases:
         kind = "not a valid Ed25519 key of this kind in PEM form"
         if not WINDOWS:
             os.chmod(self.path("empty"), 0o600)
+            os.chmod(self.path("signing.pub"), 0o600)  # or its mode would be the reason
         for key, message in (("signing.pub", kind), ("empty", kind), ("missing", "not found")):
             code, _, stderr = self.run_fim("sign", "base.fim", "--key", key)
             self.assertEqual((code, stderr), (3, f"fim: {key}: {message}\n"))

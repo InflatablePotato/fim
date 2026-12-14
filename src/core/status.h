@@ -38,8 +38,8 @@ typedef enum {
     FIM_ERR_INTERRUPTED
 } fim_status;
 
-/* Process exit codes, spec section 7.3. 5 means only that a signature does not vouch for a
- * baseline. */
+/* Process exit codes, spec section 7.3. 5 is for a signature that does not vouch for
+ * a baseline, and for a wrong passphrase. */
 enum {
     FIM_EXIT_OK = 0,
     FIM_EXIT_DIFFERENCES = 1,

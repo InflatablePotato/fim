@@ -13,10 +13,9 @@ int main(void) {
             CHECK(fim_exit_code_worst(order[i], order[j]) == order[i > j ? i : j]);
         }
     }
-    /* Only a signature that does not vouch for the baseline gives 5. */
     CHECK(fim_status_exit_code(FIM_ERR_SIGNATURE) == 5);
-    CHECK(fim_status_exit_code(FIM_ERR_KEY) == 3 && fim_status_exit_code(FIM_ERR_PASSPHRASE) == 3 &&
-          fim_status_exit_code(FIM_ERR_KEY_EXPOSED) == 3);
+    CHECK(fim_status_exit_code(FIM_ERR_PASSPHRASE) == 5);
+    CHECK(fim_status_exit_code(FIM_ERR_KEY) == 3 && fim_status_exit_code(FIM_ERR_KEY_EXPOSED) == 3);
     CHECK(fim_report_exit_code(false, false) == 0);
     CHECK(fim_report_exit_code(true, false) == 1);
     CHECK(fim_report_exit_code(false, true) == 3);

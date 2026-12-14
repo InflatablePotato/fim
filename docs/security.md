@@ -73,6 +73,8 @@ Only signing needs a secret. Scans need the public key and no passphrase.
 Check the exit code of a scan. 5 means that the signature is missing or wrong, and 4 that the baseline is
 not the expected one; in both cases nothing was scanned. 3 means that the scan was not complete.
 
+For `fim sign`, 5 means that the passphrase is wrong, and 3 that the key cannot be used for another reason.
+
 ## Permissions of secret files
 
 FIM refuses a private key or passphrase file that others can read:
@@ -85,6 +87,10 @@ It also refuses symbolic links, as for every file that it reads.
 
 - A FAT or exFAT drive has no permissions. On Linux, mount it with `umask=077`. On Windows, use NTFS for the drive.
 - On macOS, FIM checks the mode but not access control lists. `ls -le` shows them.
+
+On Linux and macOS, `fim keygen` gives the private key mode 600. The public key and signatures get mode 644, so that
+other accounts can verify. Baselines list names and owners, so only you can read them. To let another account scan
+or verify, give it access to the baseline yourself, for example with `chgrp` and `chmod 640`.
 
 ## Formats and algorithms
 

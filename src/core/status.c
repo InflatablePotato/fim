@@ -78,6 +78,7 @@ int fim_status_exit_code(fim_status status) {
     case FIM_ERR_BASELINE:
         return FIM_EXIT_BASELINE;
     case FIM_ERR_SIGNATURE:
+    case FIM_ERR_PASSPHRASE:
         return FIM_EXIT_SIGNATURE;
     default:
         return FIM_EXIT_IO;

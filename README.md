@@ -170,6 +170,7 @@ Someone who can change a baseline can hide changes to files. A signature prevent
 | `--passphrase-file <file>`, `--passphrase-env <name>` | For `keygen` and `sign`: where to read the passphrase, instead of the terminal |
 | `--no-passphrase` | For `keygen`: do not encrypt the private key |
 
+On Linux and macOS, everyone can read the public key and the signature, but only you the private key and the baseline.
 Keep the private key on another computer. FIM refuses to read it if other users can. [docs/security.md](docs/security.md)
 explains how to work with keys, and [docs/threat-model.md](docs/threat-model.md) what signatures do and do not protect
 against.
@@ -246,7 +247,7 @@ supported, and malformed patterns are rejected. Quote patterns so that the shell
 | 2 | Invalid arguments, or the output file exists |
 | 3 | Something could not be read, changed while being hashed or was not compared, or output failed. Differences can have been found as well |
 | 4 | The baseline, report or checksum file cannot be read or is not valid, or is not the one that `--expect-id` or `--not-before` allows |
-| 5 | With `--pubkey`: the signature is missing or does not vouch for the baseline |
+| 5 | With `--pubkey`: the signature is missing or does not vouch for the baseline. For `sign`: the passphrase is wrong |
 
 If several apply, the highest number is used.
 

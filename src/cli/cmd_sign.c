@@ -108,7 +108,7 @@ int fim_run_sign(const fim_args *args) {
         exit_code = FIM_EXIT_USAGE;
     }
     if (exit_code == FIM_EXIT_OK) {
-        fim_status status = fim_output_open(path, args->force, false, &output);
+        fim_status status = fim_output_open(path, args->force, FIM_OUTPUT_PUBLIC, &output);
         exit_code = status == FIM_OK ? FIM_EXIT_OK : fail(path, status);
     }
     if (exit_code == FIM_EXIT_OK) {
