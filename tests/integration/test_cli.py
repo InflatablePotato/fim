@@ -927,8 +927,8 @@ class CliTest(BaselineCases, ReportCases, unittest.TestCase):
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def check_against_reference(self, name, timeout=30):
-        for algorithm in LABELS:
+    def check_against_reference(self, name, timeout=30, algorithms=tuple(LABELS)):
+        for algorithm in algorithms:
             with self.subTest(name=name, algorithm=algorithm):
                 expected = block(name, self.reference_digest(algorithm, name), algorithm)
                 self.check_ok(["hash", "-a", algorithm, name], expected, timeout=timeout)
@@ -948,7 +948,8 @@ class CliTest(BaselineCases, ReportCases, unittest.TestCase):
             file.seek(-3, os.SEEK_END)
             file.write(b"end")  # lost if a 32-bit size or offset truncates the file
         self.assertEqual(os.path.getsize(self.path("large")), 5_000_000_000)
-        self.check_against_reference("large", timeout=300)
+        # Sizes do not depend on the algorithm, so the slowest one is left out.
+        self.check_against_reference("large", timeout=300, algorithms=("sha256", "sha512"))
 
     # Errors
 

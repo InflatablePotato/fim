@@ -368,7 +368,7 @@ class ReportCases:
 
     @unittest.skipUnless(WINDOWS, "unpaired surrogates exist only in Windows names")
     def test_json_name_with_unpaired_surrogate(self):
-        self.check_name_in_json("a\ud800", b"a\xed\xa0\x80", "a\ufffd")
+        self.check_name_in_json("a\ud800", b"a\xed\xa0\x80", "a" + 3 * "\ufffd")  # one for each byte
 
     # verify
 
