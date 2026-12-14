@@ -45,6 +45,19 @@ that there is one.
 An attacker who can replace `signing.pub` can sign with a key of their own. Keep it on read-only media, or
 somewhere that only an administrator can write.
 
+## Checksum files
+
+`fim sign` also signs a checksum file, for example for files that you publish:
+
+```
+$ sha256sum *.tar.gz > SHA256SUMS
+$ fim sign SHA256SUMS --key publishing.key
+$ fim verify --checksum-file SHA256SUMS --pubkey publishing.pub
+```
+
+**Use each key for one purpose.** Sign checksum files with another key than baselines, so that a signature of one
+kind can never stand for the other. The key of FIM's own releases signs only their `SHA256SUMS`, never a baseline.
+
 ## Old baselines
 
 A signature does not expire. Every baseline that you have signed stays valid, so an attacker can put back an old
@@ -96,10 +109,13 @@ or verify, give it access to the baseline yourself, for example with `chgrp` and
 
 | What | How |
 | --- | --- |
-| Signature | Ed25519 over the exact bytes of the baseline file. The format is in section 6.5 of the [specification](SPEC.md) |
+| Signature | Ed25519 over the exact bytes of the baseline or checksum file. The format is in section 6.5 of the [specification](SPEC.md) |
 | Private key | PKCS#8 in PEM, encrypted with AES-256-CBC. The key comes from the passphrase through PBKDF2 with HMAC-SHA256 and 600,000 iterations |
 | Public key | SubjectPublicKeyInfo in PEM |
 | Fingerprint | SHA-256 of the public key in DER |
+
+FIM does not read a configuration file of OpenSSL, because such a file can load code into FIM. This also means
+that FIM does not follow a system-wide setting for FIPS mode.
 
 All of this is computed by OpenSSL 3, whose command-line tool can do the same things without FIM:
 

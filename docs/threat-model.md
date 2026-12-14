@@ -51,6 +51,8 @@ Baselines, signatures, reports and checksum files can come from an attacker. FIM
 - accepts only what it fully understands. Unknown and duplicate fields are errors
 - rejects paths that are absolute, contain `..` or a NUL byte, or would mean something else on Windows
 - escapes control characters in names, so that a file name cannot write to your terminal
+- reads a signed checksum file in the same way, and accepts in it only file names without a path
+- ignores the configuration file of OpenSSL and the environment variables that name one, because it could load code
 - fuzzes the four parsers in CI, with AddressSanitizer and UndefinedBehaviorSanitizer
 
 The names and paths of the keys come from your command line only. Nothing in a baseline or a signature can
@@ -64,6 +66,14 @@ choose a key.
 - Access control lists, SELinux labels, and extended attributes other than Linux file capabilities.
 - A change that was undone before the scan.
 - A change made while the file is mapped into memory, if the timestamps do not show it.
+
+## Where the program comes from
+
+- Release programs have no paid code signature. [verify-download.md](verify-download.md) explains how to check one.
+- `SHA256SUMS` of a release is signed by GitHub Actions, where the key is stored as a secret. The signature proves
+  that the files come from this repository. It does not protect against someone who controls the repository or the
+  GitHub account, because they can use the same key.
+- A manipulated `fim` can claim that it is genuine. Check a new download with other programs.
 
 ## What has not been done
 

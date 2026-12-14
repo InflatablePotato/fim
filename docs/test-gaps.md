@@ -15,7 +15,9 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Filesystems that cannot rename without replacing | Linux, macOS | FIM then uses a hard link, or fails if there are none. The tests run only on filesystems that can. |
 | Placeholders and pseudo-files in a baseline | macOS | The system has neither. `unit.compare` checks every combination with made-up entries. |
 | Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_*` run the stored inputs on every platform. |
-| Release build | Windows | CI runs the tests with the debug build. The release build that it uploads gets only a smoke test. |
+| Release builds | All | CI runs the full suite on them, but without AddressSanitizer. The warnings of SmartScreen and Gatekeeper about a download appear only on a real desktop, so nobody tests them automatically. |
+| Release workflow | All | Pull requests rehearse building and signing with a temporary key. The tag check, the attestation and the draft release run only for a real tag. |
+| Strict checksum files | macOS, Windows | `test_strict_checksums` needs the `openssl` tool to sign what FIM refuses to sign, so it runs only on Linux. `unit.checksum_file` checks the same lines everywhere. |
 | Progress and colours | Windows | Python cannot create a console there, so `test_progress` and `test_color` run only on Linux and macOS. `test_no_escapes_in_pipe` runs everywhere. |
 | Names that differ only in case or normalisation | Linux, Windows | Warnings need a baseline from another system. The tests change the platform in a baseline; only macOS tests one of its own. |
 | Output of `sha256sum` | macOS, Windows | `test_verify_output_of_sha256sum` runs only on Linux. `unit.checksum_file` checks the same formats everywhere. |

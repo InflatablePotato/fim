@@ -11,6 +11,7 @@ Exits 77 if everything selected was skipped, which CTest reports as "Skipped".
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -1011,6 +1012,17 @@ class CliTest(BaselineCases, ReportCases, SigningCases, unittest.TestCase):
         code, stdout, stderr = self.run_fim("--help")
         self.assertTrue(stdout.startswith("Usage:\n"))
         self.assertEqual((code, stderr), (0, ""))
+
+    def test_every_option_is_documented(self):
+        _, text, _ = self.run_fim("--help")
+        names = set(re.findall(r"--[a-z][a-z-]*", text))
+        self.assertGreater(len(names), 25)
+        docs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs")
+        for file, prefix in (("usage.md", "--"), ("fim.1", "(?:Fl|,) -")):
+            with open(os.path.join(docs, file), encoding="utf-8") as document:
+                content = document.read()
+            missing = [n for n in names if not re.search(prefix + n[2:] + r"(?![a-z-])", content)]
+            self.assertEqual(missing, [], file)
 
 
 def main():
