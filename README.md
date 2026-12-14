@@ -4,8 +4,8 @@ An on-demand command-line tool for Linux, Windows and macOS that hashes files, r
 and reports changes against them. FIM never modifies the files it
 reads. The full design is in [docs/SPEC.md](docs/SPEC.md).
 
-**Status:** Milestone 3 of 6. FIM can hash files, create baselines and scan for changes. Baselines
-cannot be signed yet, so keep them where an attacker cannot change them.
+**Status:** Milestone 4 of 6. FIM can hash and verify files, create, compare and export baselines, scan
+for changes and write reports. Baselines cannot be signed yet, so keep them where an attacker cannot change them.
 
 ## Usage
 
@@ -13,7 +13,11 @@ cannot be signed yet, so keep them where an attacker cannot change them.
 fim hash [options] [--] <path>...
 fim init [options] -o <baseline> [--] <directory>
 fim scan [options] -b <baseline>
-fim info <baseline>
+fim verify [options] --hash <digest> [--] <file>
+fim verify [options] --checksum-file <file>
+fim diff [options] [--] <old baseline> <new baseline>
+fim info [options] <baseline>
+fim export [options] <baseline|report>
 fim algorithms
 fim --version
 fim --help
@@ -79,11 +83,12 @@ $ fim init /etc --output etc.fim --exclude '*.log'
 $ fim scan --baseline etc.fim
 ...
 [NEW]  example.conf
+[REN?] hosts.bak -> hosts.old
 [DEL]  old-config.conf
 [META] shadow (mode)
 [MOD]  ssh/sshd_config
 
-Unchanged 307 · Modified 1 · Metadata 1 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
+Unchanged 307 · Modified 1 · Metadata 1 · Renamed 1 · Created 1 · Deleted 1 · Errors 0 · Changing 0 · Skipped 0
 Excluded by the baseline: 1
 No baseline digest: 0 (error 0, placeholder 0, pseudo-filesystem 0)
 Result: DIFFERENCES FOUND (exit 1)
@@ -95,7 +100,11 @@ inside the directory that it describes, `fim init` excludes it and its future si
 (`<baseline>.sig`), and lists both under "Exclusions". This applies only while they are regular files;
 a directory or link in their place is scanned like everything else.
 
-`fim scan` uses the options recorded in the baseline. It accepts these:
+Keep baselines outside the directory that they describe. An attacker who can change the files there can
+then not change the baseline as well, and two baselines can be compared without exit code 3.
+
+`fim scan` uses the options recorded in the baseline. It accepts these, and the options under
+[Output](#output):
 
 | Option | Meaning |
 | --- | --- |
@@ -111,10 +120,16 @@ a directory or link in their place is scanned like everything else.
 | `[META]` | Only metadata is different; the fields are listed. Also for a file that could be read neither now nor when the baseline was made, and then the scan exits 3 |
 | `[NEW]` | Not in the baseline. With "no baseline digest": the file can be read now, but could not be when the baseline was made, so its content has never been verified; metadata that changed is listed |
 | `[DEL]` | In the baseline, and certainly gone. If it was an error in the baseline, that is shown too, and the scan exits 3 |
+| `[REN?]` | Probably renamed: exactly one deleted and one new file have this content. A guess, so treat it as a deletion and a creation. It is always a difference. Never used for empty files |
 | `[CHG]` | Changed while being hashed, twice |
 | `[ERR]` | Cannot be read now, or is inside a directory that cannot be |
-| `[SKIP]` | Not compared: excluded by this scan, a cloud placeholder, on a pseudo-filesystem, or an error in the baseline that still cannot be read |
+| `[SKIP]` | Not compared: excluded by this scan, a cloud placeholder, on a pseudo-filesystem, or an error in the baseline that still cannot be read. In `fim diff` also: one of the baselines could not contain it |
 
+- The results appear when the scan is complete, sorted by path, because a rename is known only then. In a
+  terminal, FIM meanwhile shows how much it has read. If you press Ctrl-C, it prints what it has found.
+- If a deleted and a new path differ only in letter case or in how accents are encoded (Unicode
+  normalisation), FIM adds a warning on macOS or if the baseline is from another system, because copying
+  files between systems can cause this. They stay `[DEL]` and `[NEW]`.
 - On Linux, FIM also records file capabilities, such as `cap_net_raw+ep` on `ping`. A change is `[META]`.
   If the baseline and the scan did not collect the same attributes, the summary says so and the scan
   exits 3.
@@ -125,6 +140,54 @@ a directory or link in their place is scanned like everything else.
 - A baseline that FIM does not fully understand is rejected with exit code 4.
 - A network path recorded in a baseline, or a baseline from another operating system, is used only with
   `--target`.
+
+### Verifying files
+
+```
+$ fim verify disk.iso --hash sha256:9f2c6b1e4d...
+disk.iso: Verified
+Result: ALL VERIFIED (exit 0)
+
+$ fim verify --checksum-file SHA256SUMS
+```
+
+FIM reads the files that `sha256sum`, `sha512sum` and similar programs write, also with `--tag`.
+
+- Names are relative to the current directory, as in `sha256sum -c`.
+- A line that does not name its algorithm is SHA-256 or SHA-512, depending on its length. For SHA3-256, add
+  `-a sha3-256`.
+- A line that FIM cannot read makes it exit 4. The other lines are still checked. `sha256sum` only warns.
+- `--ignore-missing` leaves out files that do not exist. If none is left, FIM exits 3.
+- Links are not followed without `--follow-symlinks`. On Windows, network and device paths are refused,
+  because opening one can reveal your credentials.
+
+### Comparing baselines
+
+`fim diff old.fim new.fim` compares two baselines and does not look at the files. Its results are those of a
+scan. If the baselines use different algorithms or options, so that they can contain different files or
+fields, FIM says which and exits 3. A file that only one of them could contain is `[SKIP]`.
+
+### Output
+
+| Option | Meaning |
+| --- | --- |
+| `-f`, `--format <name>` | `text` (default) or `json`, for every command that reads or compares something; `csv` for `fim export` |
+| `--report <file>` | For `scan` and `diff`: also write the differences to a JSON file that only you can read |
+| `--force` | Replace an existing report or output file. The baseline that is being read is never replaced |
+| `-q`, `--quiet` | No header, counts, verified files or progress. Results, exclusions and the reasons for exit code 3 are always shown |
+| `-v`, `--verbose` | For `scan` and `diff`: also list unchanged files as `[OK]` |
+| `--no-color` | No colours. FIM also uses none if the output is not a terminal or `NO_COLOR` is set |
+
+`fim export` converts a baseline or a report to text, CSV or JSON, after checking it completely:
+
+```
+$ fim scan --baseline etc.fim --report monday.json
+$ fim export monday.json --format csv --output monday.csv
+```
+
+In CSV, a name that starts with `=`, `+`, `-` or `@` has its first character written as `\xNN`, so that a
+spreadsheet does not run it as a formula. The JSON formats are in section 6.6 of the
+[specification](docs/SPEC.md).
 
 ### Exclusion patterns
 
@@ -145,11 +208,13 @@ supported, and malformed patterns are rejected. Quote patterns so that the shell
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | `hash`, `init`: every file was hashed, apart from those reported as `[SKIP]`. `scan`: no differences |
-| 1 | `scan` found differences |
+| 0 | `hash`, `init`: every file was hashed, apart from those reported as `[SKIP]`. `scan`, `diff`: no differences. `verify`: all files match |
+| 1 | `scan` or `diff` found differences, or a file did not match in `verify` |
 | 2 | Invalid arguments, or the output file exists |
-| 3 | Something could not be read, changed while being hashed or was not compared, or output failed. `scan` can have found differences as well |
-| 4 | The baseline cannot be read or is not valid |
+| 3 | Something could not be read, changed while being hashed or was not compared, or output failed. Differences can have been found as well |
+| 4 | The baseline, report or checksum file cannot be read or is not valid |
+
+If several apply, the highest number is used.
 
 A scan exits 3 if a file with a baseline digest could not be compared, if an error in the baseline still
 cannot be read or is gone, or if an `--exclude` given to the scan matched anything. What the baseline itself
@@ -189,7 +254,7 @@ ctest --preset debug --output-on-failure
 The `debug` preset enables AddressSanitizer and UndefinedBehaviorSanitizer. MSVC has only the first,
 and needs the "C++ AddressSanitizer" component of Visual Studio. Use `release` for an optimised build.
 
-The baseline parser also has a libFuzzer target, which needs Clang:
+The parsers of baselines, checksum files and reports also have libFuzzer targets, which need Clang:
 
 ```
 cmake --preset fuzz
@@ -197,6 +262,8 @@ cmake --build --preset fuzz
 mkdir -p build/corpus
 build/fuzz/tests/fuzz_baseline -dict=tests/fuzz/baseline.dict build/corpus tests/fuzz/corpus/baseline
 ```
+
+The others are `fuzz_checksums` and `fuzz_reports`, with directories and dictionaries of the same names.
 
 On Linux, two tests run `setcap` and `mount` through `sudo`. They are skipped unless you set
 `FIM_TEST_SUDO=1` and `sudo` needs no password.

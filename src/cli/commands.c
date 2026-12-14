@@ -9,16 +9,21 @@
 #include "crypto/digest.h"
 #include "version.h"
 
-static const char usage_text[] =
+/* In two parts, because C does not guarantee longer literals. */
+static const char usage_commands[] =
     "Usage:\n"
-    "  fim hash [options] [--] <path>...             Print digests of files and directory "
-    "contents\n"
-    "  fim init [options] -o <file> [--] <dir>       Record a directory in a baseline\n"
-    "  fim scan [options] -b <baseline>              Compare the directory with its baseline\n"
-    "  fim info <baseline>                           Show what a baseline contains\n"
-    "  fim algorithms                                List supported algorithms\n"
-    "  fim --version                                 Print the version\n"
-    "  fim --help                                    Print this help\n"
+    "  fim hash [options] [--] <path>...           Print digests of files and directory contents\n"
+    "  fim init [options] -o <file> [--] <dir>     Record a directory in a baseline\n"
+    "  fim scan [options] -b <baseline>            Compare the directory with its baseline\n"
+    "  fim verify [options] --hash <digest> [--] <file>\n"
+    "                                              Compare a file with its digest\n"
+    "  fim verify [options] --checksum-file <file> Compare files with a list such as SHA256SUMS\n"
+    "  fim diff [options] [--] <old> <new>         Compare two baselines\n"
+    "  fim info [options] <baseline>               Show what a baseline contains\n"
+    "  fim export [options] <baseline|report>      Convert to text, JSON or CSV\n"
+    "  fim algorithms                              List supported algorithms\n"
+    "  fim --version                               Print the version\n"
+    "  fim --help                                  Print this help\n"
     "\n"
     "Options for hash and init:\n"
     "  -a, --algorithm <name>   Hash algorithm (default: sha256)\n"
@@ -29,9 +34,10 @@ static const char usage_text[] =
     "      --max-depth <n>      Enter directories only to this depth; 1 is the directory itself\n"
     "      --include-offline    Read cloud placeholders, which downloads them (Windows)\n"
     "\n"
-    "Options for init:\n"
-    "  -o, --output <file>      Where to write the baseline (required)\n"
-    "      --force              Replace an existing file\n"
+    "Options for init and export:\n"
+    "  -o, --output <file>      Where to write the result (required for init)\n";
+
+static const char usage_options[] =
     "\n"
     "Options for scan:\n"
     "  -b, --baseline <file>    The baseline to compare with (required)\n"
@@ -41,12 +47,30 @@ static const char usage_text[] =
     "  -a, --algorithm <name>   Fail unless the baseline uses this algorithm\n"
     "The other settings of a scan are those that the baseline was made with.\n"
     "\n"
+    "Options for verify:\n"
+    "      --hash <digest>      The expected digest, such as sha256:<hex>\n"
+    "      --checksum-file <file>  A file with digests and names, relative to the current "
+    "directory\n"
+    "      --ignore-missing     Leave out listed files that do not exist\n"
+    "  -a, --algorithm <name>   The algorithm of a list that does not name it\n"
+    "      --follow-symlinks, --include-offline  As for hash\n"
+    "\n"
+    "Options for output:\n"
+    "  -f, --format <name>      text (default) or json; export also has csv. Not for init\n"
+    "      --report <file>      Also write a JSON report of the differences (scan, diff)\n"
+    "      --force              Replace an existing output file or report\n"
+    "  -q, --quiet              Only results and what is needed to judge them (init, scan, verify, "
+    "diff)\n"
+    "  -v, --verbose            Also list what has not changed (scan, diff)\n"
+    "      --no-color           No colours; also if NO_COLOR is set\n"
+    "\n"
     "Exclusion patterns work as in .gitignore, except that \"!\" is not supported.\n"
     "On Windows, other programs cannot write to, rename or delete a file while it is being "
     "hashed.\n"
     "\n"
     "Exit codes: 0 success or no differences, 1 differences found, 2 invalid usage,\n"
-    "            3 file or I/O error, or not everything was checked, 4 invalid baseline\n";
+    "            3 file or I/O error, or not everything was checked,\n"
+    "            4 invalid baseline, report or checksum file\n";
 
 static int usage_failure(const fim_args_error *error) {
     char *escaped = NULL;
@@ -84,7 +108,8 @@ int fim_run(int argc, char **argv) {
     int exit_code = FIM_EXIT_OK;
     switch (args.command) {
     case FIM_COMMAND_HELP:
-        (void)fputs(usage_text, stdout);
+        (void)fputs(usage_commands, stdout);
+        (void)fputs(usage_options, stdout);
         status = fim_flush_stdout();
         break;
     case FIM_COMMAND_VERSION:

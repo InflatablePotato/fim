@@ -14,5 +14,8 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Failed write of a baseline | Windows | `test_failed_write_keeps_old_baseline` limits the size of files, which Windows cannot do. |
 | Filesystems that cannot rename without replacing | Linux, macOS | FIM then uses a hard link, or fails if there are none. The tests run only on filesystems that can. |
 | Placeholders and pseudo-files in a baseline | macOS | The system has neither. `unit.compare` checks every combination with made-up entries. |
-| Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_baseline` runs the stored inputs on every platform. |
+| Fuzzing | Windows, macOS | The compilers there have no libFuzzer. `fuzz.replay_*` run the stored inputs on every platform. |
+| Progress and colours | Windows | Python cannot create a console there, so `test_progress` and `test_color` run only on Linux and macOS. `test_no_escapes_in_pipe` runs everywhere. |
+| Names that differ only in case or normalisation | Linux, Windows | Warnings need a baseline from another system. The tests change the platform in a baseline; only macOS tests one of its own. |
+| Output of `sha256sum` | macOS, Windows | `test_verify_output_of_sha256sum` runs only on Linux. `unit.checksum_file` checks the same formats everywhere. |
 | Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |
