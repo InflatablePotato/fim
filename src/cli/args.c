@@ -56,7 +56,8 @@ static const option options[] = {
     {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN | FOR_DIFF | FOR_EXPORT},
     {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
     {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
-    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY | FOR_DIFF | FOR_EXPORT},
+    {OPTION_FORMAT, "-f", "--format", true,
+     FOR_HASH | FOR_SCAN | FOR_INFO | FOR_VERIFY | FOR_DIFF | FOR_EXPORT},
     {OPTION_REPORT, NULL, "--report", true, FOR_SCAN | FOR_DIFF},
     {OPTION_HASH, NULL, "--hash", true, FOR_VERIFY},
     {OPTION_CHECKSUM_FILE, NULL, "--checksum-file", true, FOR_VERIFY},
@@ -242,7 +243,8 @@ static fim_status parse_arguments(int argc, char **argv, unsigned command, fim_a
         fim_status status = find_option(argc, argv, &i, &found, &value, error);
         if (status == FIM_OK && (found->commands & command) == 0) {
             /* A scan must use the settings that the baseline was made with. */
-            bool from_baseline = command == FOR_SCAN && (found->commands & FOR_HASH) != 0;
+            bool from_baseline = command == FOR_SCAN && (found->commands & FOR_INIT) != 0 &&
+                                 (found->commands & FOR_HASH) != 0;
             status = usage_error(error,
                                  from_baseline ? "option is taken from the baseline"
                                                : "option not accepted by this command",

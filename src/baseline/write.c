@@ -79,26 +79,6 @@ static fim_status add_entry(fim_json_writer *w, yyjson_mut_val *files, const fim
     return status;
 }
 
-static void add_counts(fim_json_writer *w, yyjson_mut_val *root,
-                       const fim_baseline_counts *counts) {
-    yyjson_mut_doc *doc = w->doc;
-    yyjson_mut_val *object = yyjson_mut_obj_add_obj(doc, root, "counts");
-    yyjson_mut_val *types = yyjson_mut_obj_add_obj(doc, object, "types");
-    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
-        fim_json_check(
-            w, yyjson_mut_obj_add_uint(doc, types, fim_count_type_names[i], counts->types[i]));
-    }
-    yyjson_mut_val *status = yyjson_mut_obj_add_obj(doc, object, "status");
-    fim_json_check(w, yyjson_mut_obj_add_uint(doc, status, "ok", counts->ok));
-    fim_json_check(w, yyjson_mut_obj_add_uint(doc, status, "error", counts->errors));
-    yyjson_mut_val *skipped = yyjson_mut_obj_add_obj(doc, status, "skipped");
-    for (int i = 0; i < FIM_SKIP_COUNT; i++) {
-        fim_json_check(w, yyjson_mut_obj_add_uint(doc, skipped,
-                                                  fim_skip_reason_name((fim_skip_reason)i),
-                                                  counts->skipped[i]));
-    }
-}
-
 static fim_status build(fim_json_writer *w, const fim_baseline *baseline) {
     yyjson_mut_doc *doc = w->doc;
     yyjson_mut_val *root = yyjson_mut_obj(doc);
@@ -117,7 +97,7 @@ static fim_status build(fim_json_writer *w, const fim_baseline *baseline) {
     fim_json_add_options(w, root, &baseline->options);
     fim_json_check(
         w, yyjson_mut_obj_add_bool(doc, root, "scan_complete", baseline->counts.errors == 0));
-    add_counts(w, root, &baseline->counts);
+    fim_json_add_counts(w, root, &baseline->counts);
 
     yyjson_mut_val *files = yyjson_mut_obj_add_arr(doc, root, "files");
     bool utf16 = baseline->platform == FIM_PLATFORM_WINDOWS;

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "baseline/baseline.h"
 #include "core/path.h"
 #include "fs/fs.h"
 
@@ -96,6 +97,23 @@ fim_status fim_print_exactly(const char *data, size_t size) {
         (void)fwrite(data, 1, size, stdout); /* the flush finds errors */
     }
     return status == FIM_OK ? fim_flush_stdout() : status;
+}
+
+const char *fim_operand_error_name(fim_status error) {
+    switch (error) {
+    case FIM_ERR_IS_DIRECTORY:
+        return "IS_DIRECTORY";
+    case FIM_ERR_IS_SYMLINK:
+        return "IS_SYMLINK";
+    case FIM_ERR_SPECIAL_FILE:
+        return "SPECIAL_FILE";
+    case FIM_ERR_OFFLINE:
+        return "CLOUD_PLACEHOLDER";
+    case FIM_ERR_PSEUDO_FS:
+        return "PSEUDO_FILESYSTEM";
+    default:
+        return fim_error_name(error);
+    }
 }
 
 void fim_print_message(const char *name, const char *message) {

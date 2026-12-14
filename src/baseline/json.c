@@ -6,6 +6,7 @@
 #include "core/clock.h"
 #include "core/exclude.h"
 #include "core/path.h"
+#include "version.h"
 
 fim_status fim_json_invalid(fim_baseline_error *error, const char *message) {
     error->message = message;
@@ -333,6 +334,19 @@ void fim_json_check(fim_json_writer *w, bool added) {
     }
 }
 
+fim_status fim_json_start(fim_json_writer *w, const char *format, yyjson_mut_val **root) {
+    *w = (fim_json_writer){.doc = yyjson_mut_doc_new(NULL)};
+    if (w->doc == NULL) {
+        return FIM_ERR_NO_MEMORY;
+    }
+    *root = yyjson_mut_obj(w->doc);
+    yyjson_mut_doc_set_root(w->doc, *root);
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, *root, "format", format));
+    fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, *root, "version", 1));
+    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, *root, "fim_version", FIM_VERSION));
+    return FIM_OK;
+}
+
 /* For text that is freed before the document is written. */
 void fim_json_add_copy(fim_json_writer *w, yyjson_mut_val *object, const char *key,
                        const char *text) {
@@ -387,6 +401,26 @@ void fim_json_add_options(fim_json_writer *w, yyjson_mut_val *root,
                           ? yyjson_mut_obj_add_null(doc, object, "max_depth")
                           : yyjson_mut_obj_add_uint(doc, object, "max_depth", options->max_depth));
     fim_json_add_texts(w, object, "xattr_names", options->xattr_names, options->xattr_name_count);
+}
+
+void fim_json_add_counts(fim_json_writer *w, yyjson_mut_val *root,
+                         const fim_baseline_counts *counts) {
+    yyjson_mut_doc *doc = w->doc;
+    yyjson_mut_val *object = yyjson_mut_obj_add_obj(doc, root, "counts");
+    yyjson_mut_val *types = yyjson_mut_obj_add_obj(doc, object, "types");
+    for (int i = 0; i < FIM_COUNT_TYPES; i++) {
+        fim_json_check(
+            w, yyjson_mut_obj_add_uint(doc, types, fim_count_type_names[i], counts->types[i]));
+    }
+    yyjson_mut_val *status = yyjson_mut_obj_add_obj(doc, object, "status");
+    fim_json_check(w, yyjson_mut_obj_add_uint(doc, status, "ok", counts->ok));
+    fim_json_check(w, yyjson_mut_obj_add_uint(doc, status, "error", counts->errors));
+    yyjson_mut_val *skipped = yyjson_mut_obj_add_obj(doc, status, "skipped");
+    for (int i = 0; i < FIM_SKIP_COUNT; i++) {
+        fim_json_check(w, yyjson_mut_obj_add_uint(doc, skipped,
+                                                  fim_skip_reason_name((fim_skip_reason)i),
+                                                  counts->skipped[i]));
+    }
 }
 
 fim_status fim_json_finish(fim_json_writer *w, fim_status status, char **text, size_t *size) {

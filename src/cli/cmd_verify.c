@@ -9,7 +9,6 @@
 #include "core/hash_file.h"
 #include "reporting/buffer.h"
 #include "verification/checksum_file.h"
-#include "version.h"
 
 typedef enum { VERIFIED, MISMATCH, MISSING, INACCESSIBLE, INVALID, RESULT_COUNT } verify_result;
 
@@ -152,8 +151,8 @@ static fim_status add_outcome(verify_run *run, const outcome *o) {
         fim_json_add_copy(w, object, "actual", o->actual);
     }
     if (o->error != FIM_OK) {
-        fim_json_check(w,
-                       yyjson_mut_obj_add_str(w->doc, object, "error", fim_error_name(o->error)));
+        fim_json_check(
+            w, yyjson_mut_obj_add_str(w->doc, object, "error", fim_operand_error_name(o->error)));
     }
     return status;
 }
@@ -199,15 +198,11 @@ static fim_status print_summary(const verify_run *run) {
 
 static fim_status start_json(verify_run *run) {
     fim_json_writer *w = &run->json;
-    w->doc = yyjson_mut_doc_new(NULL);
-    if (w->doc == NULL) {
-        return FIM_ERR_NO_MEMORY;
+    yyjson_mut_val *root;
+    fim_status status = fim_json_start(w, "fim-verify", &root);
+    if (status != FIM_OK) {
+        return status;
     }
-    yyjson_mut_val *root = yyjson_mut_obj(w->doc);
-    yyjson_mut_doc_set_root(w->doc, root);
-    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, root, "format", "fim-verify"));
-    fim_json_check(w, yyjson_mut_obj_add_uint(w->doc, root, "version", 1));
-    fim_json_check(w, yyjson_mut_obj_add_str(w->doc, root, "fim_version", FIM_VERSION));
     run->entries = yyjson_mut_arr(w->doc); /* added at the end */
     fim_json_check(w, run->entries != NULL);
     if (run->args->checksum_file == NULL) {

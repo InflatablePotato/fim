@@ -640,9 +640,11 @@ A reader rejects unknown fields and values, as for baselines.
 
 `hash`, `verify` and `info` write smaller objects with `format` `fim-hash`, `fim-verify` and `fim-info`, also with `version` `1` and `fim_version`:
 
-- `fim-hash`: `algorithm`, `exit_code`, and `entries` with `path`, `type`, `status` as in section 6.3, and `hash`, `link_target`, `error` or `reason`.
+- `fim-hash`: `algorithm`, `exit_code`, and `entries` with `path`, `type`, `status` as in section 6.3, and `hash`, `link_target`, `error` or `reason`. A directory that was entered is not listed, unless it was reached through a link, which then has `link_target`.
 - `fim-verify`: `checksum_file` or `null`, `counts`, `exit_code`, and `entries` with `path` (missing if the line is malformed), `result` (`verified`, `mismatch`, `missing`, `inaccessible` or `invalid`), `line` in the checksum file, `expected`, `actual` and `error`.
 - `fim-info`: `baseline` as above, with `fim_version`, `host`, `scan_complete` and `counts` from its header.
+
+In `fim-hash` and `fim-verify`, `error` can also be `IS_DIRECTORY`, `IS_SYMLINK`, `SPECIAL_FILE`, `CLOUD_PLACEHOLDER` or `PSEUDO_FILESYSTEM`, for something that the user named but that is not read as a file. These errors are not repeated on standard error.
 
 If a command cannot do its work, for example because the baseline is invalid or it was interrupted, it writes no JSON.
 

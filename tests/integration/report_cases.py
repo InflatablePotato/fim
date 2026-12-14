@@ -36,13 +36,14 @@ class ReportCases:
         os.rename(self.path(old), self.path(new))
 
     def run_json(self, *args, code=0, errors=""):
-        """Runs fim with "--format json" and returns the document."""
+        """Runs fim with "--format json" and returns the document. code is None if it is 0 and the
+        document does not have it."""
         actual, stdout, stderr = self.run_fim(*args, "--format", "json")
         self.assertEqual(stderr, errors)
-        self.assertEqual(actual, code, stdout)
+        self.assertEqual(actual, code or 0, stdout)
         document = json.loads(stdout)
         self.assertEqual(document["version"], 1)
-        self.assertEqual(document["exit_code"], code)
+        self.assertEqual(document.get("exit_code"), code)
         return document
 
     def check_report(self, document):
@@ -1053,3 +1054,65 @@ class ReportCases:
                 self.assertEqual((code, stdout), (4, ""))
                 self.assertIn("fim: edited.json: invalid report: ", stderr)
         self.export_bytes("report.json")  # what the edits started from is valid
+
+    # JSON of hash and info
+
+    def test_hash_json(self):
+        self.mkdir("dir", "dir/sub")
+        self.write("dir/one", b"one")
+        self.write("dir/sub/two", b"two")
+        self.write("dir/denied", b"denied")
+        self.deny_reading("dir/denied")
+        document = self.run_json("hash", "dir", "dir/one", "missing", code=3)
+        self.assertEqual((document["format"], document["algorithm"]), ("fim-hash", "sha256"))
+        one = {"path": "dir/one", "type": "regular", "status": "ok", "hash": sha256(b"one")}
+        self.assertEqual(
+            document["entries"],
+            [
+                {"path": "dir/denied", "type": "regular", "status": "error", "error": "EACCES"},
+                one,
+                {**one, "path": "dir/sub/two", "hash": sha256(b"two")},
+                one,
+                {"path": "missing", "type": "unknown", "status": "error", "error": "ENOENT"},
+            ],
+        )
+        document = self.run_json("hash", "-a", "sha3-256", "dir/one")
+        self.assertEqual(document["algorithm"], "sha3-256")
+        self.assertTrue(document["entries"][0]["hash"].startswith("sha3-256:"))
+
+    def test_hash_json_link(self):
+        self.write("file", b"content")
+        self.symlink("file", "link")
+        document = self.run_json("hash", "link", code=3)
+        error = {"path": "link", "type": "symlink", "status": "error", "error": "IS_SYMLINK"}
+        self.assertEqual(document["entries"], [error])
+        document = self.run_json("hash", "--follow-symlinks", "link")
+        (entry,) = document["entries"]
+        self.assertEqual(entry["hash"], sha256(b"content"))
+        self.assertEqual(entry["link_target"], self.path("file"))
+
+    def test_verify_json_directory(self):
+        self.mkdir("dir")
+        document = self.run_json("verify", "dir", "--hash", sha256(b""), code=3)
+        (entry,) = document["entries"]
+        self.assertEqual((entry["result"], entry["error"]), ("inaccessible", "IS_DIRECTORY"))
+
+    def test_info_json(self):
+        self.make_tree()
+        self.init("-e", "*.tmp")
+        baseline = self.load()
+        document = self.run_json("info", "base.fim", code=None)
+        self.assertEqual(document["format"], "fim-info")
+        expected = {
+            name: baseline[name]
+            for name in (
+                "id", "created", "platform", "root", "algorithm", "options", "fim_version",
+                "host", "scan_complete", "counts",
+            )
+        }
+        expected.update(
+            file="base.fim",
+            signature="not_checked",
+            no_digest={"error": 0, "cloud_placeholder": 0, "pseudo_filesystem": 0},
+        )
+        self.assertEqual(document["baseline"], expected)

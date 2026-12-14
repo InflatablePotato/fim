@@ -66,6 +66,9 @@ typedef struct {
 
 void fim_json_check(fim_json_writer *w, bool added);
 
+/* Starts a document with the members that every format has. *root is freed with it. */
+fim_status fim_json_start(fim_json_writer *w, const char *format, yyjson_mut_val **root);
+
 /* For text that is freed before the document is written. Keys are never copied. */
 void fim_json_add_copy(fim_json_writer *w, yyjson_mut_val *object, const char *key,
                        const char *text);
@@ -81,6 +84,10 @@ void fim_json_add_texts(fim_json_writer *w, yyjson_mut_val *object, const char *
 /* Adds the member "options". */
 void fim_json_add_options(fim_json_writer *w, yyjson_mut_val *root,
                           const fim_baseline_options *options);
+
+/* Adds the member "counts". */
+void fim_json_add_counts(fim_json_writer *w, yyjson_mut_val *root,
+                         const fim_baseline_counts *counts);
 
 /*
  * Converts the document to text, unless status is already an error, and frees it. The caller frees

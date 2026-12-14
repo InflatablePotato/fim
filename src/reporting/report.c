@@ -6,6 +6,7 @@
 #include "baseline/json.h"
 #include "baseline/record.h"
 #include "core/path.h"
+#include "reporting/report_json.h"
 #include "version.h"
 
 const char *const fim_report_count_names[FIM_RESULT_COUNT] = {
@@ -114,11 +115,12 @@ void fim_report_free(fim_report *report) {
 #define ADD_PATH(w, object, path, key)                                                             \
     fim_json_add_path((w), (object), (path), false, key, key "_b64", key "_display")
 
-static fim_status add_source(fim_json_writer *w, yyjson_mut_val *root, const char *key,
-                             const fim_report_source *source) {
+fim_status fim_report_add_source(fim_json_writer *w, yyjson_mut_val *root, const char *key,
+                                 const fim_report_source *source, yyjson_mut_val **added) {
     yyjson_mut_doc *doc = w->doc;
     const fim_baseline *baseline = source->baseline;
     yyjson_mut_val *object = yyjson_mut_obj_add_obj(doc, root, key);
+    *added = object;
     fim_status status = ADD_PATH(w, object, source->file, "file");
     fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "id", baseline->id));
     fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "created", baseline->created));
@@ -260,11 +262,12 @@ static fim_status build(fim_json_writer *w, const fim_report *report, bool with_
     fim_json_check(
         w, yyjson_mut_obj_add_str(doc, root, "platform", fim_platform_name(report->platform)));
     fim_status status = report->is_diff ? FIM_OK : ADD_PATH(w, root, report->target, "target");
+    yyjson_mut_val *source;
     if (status == FIM_OK) {
-        status = add_source(w, root, "baseline", &report->old);
+        status = fim_report_add_source(w, root, "baseline", &report->old, &source);
     }
     if (status == FIM_OK && report->is_diff) {
-        status = add_source(w, root, "new_baseline", &report->new);
+        status = fim_report_add_source(w, root, "new_baseline", &report->new, &source);
     }
     if (!report->is_diff) {
         add_scan_options(w, root, report);
