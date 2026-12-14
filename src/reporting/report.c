@@ -249,7 +249,7 @@ static fim_status build(fim_json_writer *w, const fim_report *report, bool with_
     yyjson_mut_doc *doc = w->doc;
     yyjson_mut_val *root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
-    fim_json_check(w, yyjson_mut_obj_add_str(doc, root, "format", "fim-report"));
+    fim_json_check(w, yyjson_mut_obj_add_str(doc, root, "format", FIM_REPORT_FORMAT));
     fim_json_check(w, yyjson_mut_obj_add_uint(doc, root, "version", 1));
     fim_json_check(w, yyjson_mut_obj_add_str(doc, root, "fim_version", report->fim_version));
     fim_json_check(w,

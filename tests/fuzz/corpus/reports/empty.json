@@ -1,0 +1,84 @@
+{
+  "format": "fim-report",
+  "version": 1,
+  "fim_version": "0.3.0",
+  "command": "diff",
+  "started": "2026-12-14T04:28:24Z",
+  "finished": "2026-12-14T04:28:24Z",
+  "host": "host",
+  "platform": "linux",
+  "baseline": {
+    "file": "old.fim",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "created": "2026-12-14T04:28:24Z",
+    "signature": "not_checked",
+    "platform": "linux",
+    "root": "/srv/root",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [],
+      "exclude_icase": false,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": [
+        "security.capability"
+      ]
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 0,
+      "pseudo_filesystem": 0
+    }
+  },
+  "new_baseline": {
+    "file": "old.fim",
+    "id": "00000000-0000-4000-8000-000000000000",
+    "created": "2026-12-14T04:28:24Z",
+    "signature": "not_checked",
+    "platform": "linux",
+    "root": "/srv/root",
+    "algorithm": "sha256",
+    "options": {
+      "exclude": [],
+      "exclude_files": [],
+      "exclude_icase": false,
+      "follow_symlinks": false,
+      "cross_mounts": false,
+      "include_offline": false,
+      "max_depth": null,
+      "xattr_names": [
+        "security.capability"
+      ]
+    },
+    "no_digest": {
+      "error": 0,
+      "cloud_placeholder": 0,
+      "pseudo_filesystem": 0
+    }
+  },
+  "includes_unchanged": false,
+  "counts": {
+    "unchanged": 9,
+    "modified": 0,
+    "metadata": 0,
+    "renamed": 0,
+    "created": 0,
+    "deleted": 0,
+    "changing": 0,
+    "errors": 0,
+    "skipped": 0,
+    "excluded": 0
+  },
+  "conditions": {
+    "differences": false,
+    "incomplete": false,
+    "options_differ": [],
+    "entries_with_streams": 0
+  },
+  "warnings": [],
+  "exit_code": 0,
+  "entries": []
+}

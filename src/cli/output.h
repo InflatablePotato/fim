@@ -22,6 +22,9 @@ void fim_print_message(const char *name, const char *message);
 /* Prints text that has been made, unless status is already an error, and frees it. */
 fim_status fim_print_bytes(fim_status status, char *text, size_t size);
 
+/* Writes data to standard output without any change, also on Windows. */
+fim_status fim_print_exactly(const char *data, size_t size);
+
 /* Prints an untrusted text on standard output, escaped. Output errors are left to the flush. */
 fim_status fim_print_text(const char *text);
 

@@ -112,6 +112,9 @@ int fim_run(int argc, char **argv) {
     case FIM_COMMAND_DIFF:
         exit_code = fim_run_diff(&args);
         break;
+    case FIM_COMMAND_EXPORT:
+        exit_code = fim_run_export(&args);
+        break;
     }
     if (status != FIM_OK) {
         fim_print_error("standard output", status);

@@ -9,7 +9,7 @@ foreach(name args baseline checksum_file compare digest exclude hash_file output
 endforeach()
 
 # Every fuzz target also runs once on its corpus as an ordinary test, on every platform.
-foreach(name baseline checksums)
+foreach(name baseline checksums reports)
   file(GLOB corpus CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/${name}/*")
   add_executable(replay_${name} fuzz/fuzz_${name}.c fuzz/replay.c)
   target_link_libraries(replay_${name} PRIVATE fim_core)

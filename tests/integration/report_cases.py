@@ -2,6 +2,7 @@
 them, with its helpers and those of baseline_cases.py."""
 
 import base64
+import csv
 import json
 import os
 import re
@@ -816,3 +817,239 @@ class ReportCases:
             )
             message = "the report would replace a file that is being read"
             self.assertEqual((code, stdout, stderr), (2, "", f"fim: {name}: {message}\n"))
+
+    # export
+
+    def export_bytes(self, *args, code=0, errors=b""):
+        """Runs "fim export" and returns standard output exactly as it was written."""
+        result = subprocess.run(
+            [self.fim, "export", *args], cwd=self.dir, capture_output=True, timeout=30
+        )
+        self.assertEqual(result.stderr.replace(b"\r\n", b"\n"), errors)
+        self.assertEqual(result.returncode, code)
+        return result.stdout
+
+    def export_csv(self, *args, **options):
+        text = self.export_bytes(*args, "-f", "csv", **options).decode("utf-8")
+        self.assertNotIn("\r", text)
+        return list(csv.DictReader(text.splitlines()))
+
+    @staticmethod
+    def unescape(text):
+        """Undoes the escapes of names, which must lose nothing."""
+        return re.sub(
+            rb"\\(?:\\|x([0-9A-F]{2}))",
+            lambda match: bytes([int(match[1], 16)]) if match[1] else b"\\",
+            text.encode(),
+        )
+
+    def test_export_baseline(self):
+        self.make_tree()
+        self.init()
+        with open(self.path("base.fim"), "rb") as file:
+            original = file.read()
+        self.assertEqual(self.export_bytes("base.fim", "-f", "json"), original)
+
+        text = self.export_bytes("base.fim").decode("utf-8")
+        _, info, _ = self.run_fim("info", "base.fim")
+        self.assertTrue(text.startswith(info + "\n"), text)
+        self.assertEqual(
+            text[len(info) + 1 :].splitlines(),
+            [
+                f"regular      .hidden ({sha256(b'')})",
+                "directory    dir",
+                f"regular      dir-x ({sha256(b'x')})",
+                f"regular      dir/file ({sha256(b'content')})",
+                "directory    empty",
+            ],
+        )
+
+        rows = self.export_csv("base.fim")
+        entries = self.entries()
+        self.assertEqual([row["path"] for row in rows], list(entries))
+        for row in rows:
+            entry = entries[row["path"]]
+            for name in ("type", "status", "hash", "mode", "owner_sid"):
+                self.assertEqual(row[name], entry.get(name, ""))
+            for name in ("size", "mtime_ns", "uid", "gid", "nlink"):
+                self.assertEqual(row[name], str(entry.get(name, "")))
+            self.assertEqual(row["win_attrs"], ";".join(entry.get("win_attrs", [])))
+
+    def test_export_names(self):
+        """Names cannot break a line or a cell, or become a formula, and nothing is lost."""
+        self.mkdir("root")
+        names = ["+1", "-1", "@x", "a=b", "=1+1", "a, b", "plain", "caf\u00e9"]
+        if not WINDOWS:
+            names += ["=HYPERLINK(\"x\")", 'a "quoted" name', "new\nline", "back\\slash", "\t=x"]
+        if LINUX:
+            names.append("report\udcff")
+        for name in names:
+            self.write(os.path.join("root", name), b"")
+        self.init()
+        rows = self.export_csv("base.fim")
+        found = sorted(self.unescape(row["path"]) for row in rows)
+        self.assertEqual(found, sorted(os.fsencode(name) for name in names))
+        for row in rows:
+            self.assertEqual(len(row), 16)
+            self.assertNotIn(None, row)
+            self.assertNotIn(row["path"][0], "=+-@\t")
+        self.assertIn("\\x3D1+1", [row["path"] for row in rows])
+
+    def test_export_report(self):
+        code = self.make_differences()
+        args = ["scan", "-b", "base.fim", "-e", "*.tmp", "--report", "report.json"]
+        actual, stdout, _ = self.run_fim(*args)
+        self.assertEqual(actual, code)
+        with open(self.path("report.json"), "rb") as file:
+            self.assertEqual(self.export_bytes("report.json", "-f", "json"), file.read())
+
+        text = self.export_bytes("report.json").decode("utf-8")
+        report = self.load("report.json")
+        self.assertTrue(text.startswith("Report of:   fim scan\nStarted:     "), text)
+        self.assertIn(f"\nHost:        {report['host']}\n", text)
+        self.assertTrue(text.endswith("\n\n" + stdout), text)  # as if it had just been printed
+
+        rows = self.export_csv("report.json")
+        self.assertEqual(len(rows), len(self.EXPECTED))
+        for row, entry in zip(rows, self.EXPECTED):
+            expected = {name: "" for name in row}
+            expected.update({k: v for k, v in entry.items() if k in row})
+            expected["path"] = entry.get("path", entry.get("new_path"))
+            expected["fields"] = ";".join(entry.get("fields", []))
+            self.assertEqual(row, expected)
+
+    def test_export_every_kind_of_report(self):
+        """FIM accepts each report that it writes, also from standard output."""
+        self.make_tree()
+        self.record("old.fim")
+        self.rename("root/dir-x", "root/y")
+        self.record("new.fim", "-a", "sha512", "-e", "dir/", "--max-depth", "3")
+        self.record("same.fim")
+        for args in (
+            ["scan", "-b", "old.fim"],
+            ["scan", "-b", "same.fim"],
+            ["diff", "old.fim", "new.fim"],
+            ["diff", "new.fim", "old.fim"],
+            ["diff", "old.fim", "same.fim"],
+        ):
+            with self.subTest(args=args):
+                _, stdout, _ = self.run_fim(*args, "-f", "json")
+                self.rewrite_file("out.json", stdout.encode("utf-8"))
+                self.assertEqual(self.export_bytes("out.json", "-f", "json").decode(), stdout)
+                kind = f"Report of:   fim {args[0]}\n"
+                self.assertTrue(self.export_bytes("out.json").decode("utf-8").startswith(kind))
+                entries = json.loads(stdout)["entries"]
+                self.assertEqual(len(self.export_csv("out.json")), len(entries))
+
+    def test_export_output_file(self):
+        self.make_tree()
+        self.init()
+        expected = self.export_bytes("base.fim", "-f", "csv")
+        self.assertEqual(self.export_bytes("base.fim", "-f", "csv", "-o", "out.csv"), b"")
+        with open(self.path("out.csv"), "rb") as file:
+            self.assertEqual(file.read(), expected)
+        self.check_private("out.csv")
+        message = b"fim: out.csv: already exists (use --force to replace it)\n"
+        self.export_bytes("base.fim", "-o", "out.csv", code=2, errors=message)
+        self.export_bytes("base.fim", "-o", "out.csv", "--force")
+        message = b"fim: base.fim: the output would replace the file that is being read\n"
+        self.export_bytes("base.fim", "-o", "base.fim", "--force", code=2, errors=message)
+        self.load()
+
+    def test_export_streams(self):
+        self.make_tree()
+        self.init()
+        baseline = self.load()
+        baseline.update(platform="windows", root="C:\\root")
+        baseline["options"]["xattr_names"] = []
+        for entry in baseline["files"]:
+            for name in ("mode", "uid", "gid", "xattr"):
+                entry.pop(name, None)
+        baseline["files"][0]["streams"] = [{"name": "x", "size": 1, "hash": sha256(b"x")}]
+        self.save(baseline)
+        warning = b"fim: edited.fim: warning: the baseline has streams, which only JSON shows\n"
+        for name in ("text", "csv"):
+            output = self.export_bytes("edited.fim", "-f", name, code=3, errors=warning)
+            self.assertIn(b"dir-x", output)
+        self.assertIn(b"streams", self.export_bytes("edited.fim", "-f", "json"))
+
+    def test_export_invalid(self):
+        self.make_tree()
+        self.init()
+        self.write("junk", b"{")
+        self.write("other", b'{"format": "fim-hash", "version": 1}')
+        baseline = self.load()
+        baseline["files"][1]["path"] = "../dir"
+        self.save(baseline)
+        cases = {
+            "junk": "invalid baseline: not valid JSON, or incomplete",
+            "other": "invalid baseline: not a FIM baseline",
+            "edited.fim": "invalid baseline: entry 2: invalid path",
+            "missing": "not found",
+        }
+        for name, message in cases.items():
+            for form in ("text", "json", "csv"):
+                with self.subTest(name=name, form=form):
+                    error = f"fim: {name}: {message}\n".encode()
+                    output = self.export_bytes(name, "-f", form, code=4, errors=error)
+                    self.assertEqual(output, b"")
+
+    def test_export_edited_report(self):
+        """A report cannot claim something that its entries do not show."""
+        self.make_differences()
+        self.run_fim("scan", "-b", "base.fim", "-e", "*.tmp", "--report", "report.json")
+
+        def entry(report, result):
+            return next(e for e in report["entries"] if e["result"] == result)
+
+        edits = {
+            "counts": lambda r: r["counts"].update(deleted=0),
+            "entry removed": lambda r: r["entries"].pop(0),
+            "order": lambda r: r["entries"].reverse(),
+            "duplicate": lambda r: r["entries"].insert(0, r["entries"][0]),
+            "exit code": lambda r: r.update(exit_code=0),
+            "differences": lambda r: r["conditions"].update(differences=False),
+            "incomplete": lambda r: r["conditions"].update(incomplete=False),
+            "all conditions": lambda r: (
+                r["conditions"].update(differences=False, incomplete=False),
+                r.update(exit_code=0),
+            ),
+            "hidden as ok": lambda r: entry(r, "deleted").update(result="ok"),
+            "traversal": lambda r: r["entries"][0].update(path="../x"),
+            "absolute": lambda r: r["entries"][0].update(path="/x"),
+            "nul": lambda r: r["entries"][0].update(path="a\0b"),
+            "old path": lambda r: entry(r, "renamed").update(old_path="../x"),
+            "not inferred": lambda r: entry(r, "renamed").update(inferred=False),
+            "rename without old path": lambda r: entry(r, "renamed").pop("old_path"),
+            "inferred elsewhere": lambda r: r["entries"][0].update(inferred=True),
+            "unknown field": lambda r: r.update(extra=1),
+            "unknown entry field": lambda r: r["entries"][0].update(extra=1),
+            "unknown result": lambda r: r["entries"][0].update(result="fine"),
+            "unknown metadata": lambda r: entry(r, "metadata").update(fields=["x"]),
+            "no metadata": lambda r: entry(r, "metadata").pop("fields"),
+            "unknown error": lambda r: entry(r, "error").update(error="EFOO"),
+            "no error": lambda r: entry(r, "error").pop("error"),
+            "unknown reason": lambda r: entry(r, "skipped").update(reason="x"),
+            "no reason": lambda r: entry(r, "skipped").pop("reason"),
+            "signature": lambda r: r["baseline"].update(signature="valid"),
+            "id": lambda r: r["baseline"].update(id="x"),
+            "time": lambda r: r.update(started="yesterday"),
+            "platform": lambda r: r.update(platform="windows" if not WINDOWS else "linux"),
+            "target": lambda r: r.pop("target"),
+            "hidden target warning": lambda r: r.update(target="/elsewhere"),
+            "command": lambda r: r.update(command="diff"),
+            "new baseline": lambda r: r.update(new_baseline=r["baseline"]),
+            "pattern": lambda r: r["scan_exclude"][0].update(pattern="!x"),
+            "option": lambda r: r["conditions"].update(options_differ=["exclude"]),
+            "warning": lambda r: r["warnings"].append({"kind": "x"}),
+            "version": lambda r: r.update(version=2),
+        }
+        for name, edit in edits.items():
+            with self.subTest(name=name):
+                report = self.load("report.json")
+                edit(report)
+                self.save(report, "edited.json")
+                code, stdout, stderr = self.run_fim("export", "edited.json")
+                self.assertEqual((code, stdout), (4, ""))
+                self.assertIn("fim: edited.json: invalid report: ", stderr)
+        self.export_bytes("report.json")  # what the edits started from is valid

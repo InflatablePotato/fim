@@ -142,6 +142,9 @@ static void test_baseline_commands(void) {
     check_usage_error(PARSE("info"), "no baseline given", NULL);
     CHECK(PARSE("diff", "a", "b", "--report=r", "--force", "-f", "json") == FIM_OK);
     CHECK(args.command == FIM_COMMAND_DIFF && args.file_count == 2);
+    CHECK(PARSE("export", "a", "-f", "csv", "-o", "b", "--force") == FIM_OK);
+    CHECK(args.command == FIM_COMMAND_EXPORT && args.format == FIM_FORMAT_CSV && args.force);
+    check_usage_error(PARSE("export"), "no baseline or report given", NULL);
     check_usage_error(PARSE("diff", "a"), "two baselines are needed", NULL);
     check_usage_error(PARSE("diff", "a", "b", "c"), "unexpected argument", "c");
     check_usage_error(PARSE("diff", "a", "b", "-e", "x"), "option not accepted by this command",

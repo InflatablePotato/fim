@@ -295,6 +295,11 @@ Exclusions are stored in the baseline and reapplied by every scan. `options.excl
 
 - JSON is the original file, byte for byte.
 - CSV has one header line and one line per entry. Names are escaped as in text output: control characters and invalid bytes as `\xNN` and a backslash as `\\`. A `=`, `+`, `-` or `@` at the start of a field that contains a name is also written as `\xNN`, so that a spreadsheet does not run the name of a file as a formula.
+  - The columns of a baseline are `path`, `type`, `status`, `error`, `reason`, `size`, `mtime_ns`, `mode`, `uid`, `gid`, `owner_sid`, `nlink`, `win_attrs`, `xattr` (`name=base64`), `link_target` and `hash`.
+  - The columns of a report are `result`, `path` (the new one of a rename), `old_path`, `fields`, `old_type`, `new_type`, `error`, `baseline_error` and `reason`.
+  - The values are those of sections 6.3 and 6.6. Lists are separated by `;`, and a field that is absent is empty.
+- A report whose counts, conditions, warnings or exit code do not agree with its entries is invalid.
+- The output file has the permissions of a report (section 5.5), and is never the file that is being read.
 - `streams` cannot be shown as text or CSV before Milestone 5. If a baseline has them, FIM says so and exits 3.
 
 ## 5. Security architecture

@@ -26,7 +26,15 @@ typedef enum {
 } option_id;
 
 /* The commands that accept an option. */
-enum { FOR_HASH = 1, FOR_INIT = 2, FOR_SCAN = 4, FOR_INFO = 8, FOR_VERIFY = 16, FOR_DIFF = 32 };
+enum {
+    FOR_HASH = 1,
+    FOR_INIT = 2,
+    FOR_SCAN = 4,
+    FOR_INFO = 8,
+    FOR_VERIFY = 16,
+    FOR_DIFF = 32,
+    FOR_EXPORT = 64
+};
 
 typedef struct {
     option_id id;
@@ -44,11 +52,11 @@ static const option options[] = {
     {OPTION_CROSS_MOUNTS, NULL, "--cross-mounts", false, FOR_HASH | FOR_INIT},
     {OPTION_INCLUDE_OFFLINE, NULL, "--include-offline", false, FOR_HASH | FOR_INIT | FOR_VERIFY},
     {OPTION_MAX_DEPTH, NULL, "--max-depth", true, FOR_HASH | FOR_INIT},
-    {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT},
-    {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN | FOR_DIFF},
+    {OPTION_OUTPUT, "-o", "--output", true, FOR_INIT | FOR_EXPORT},
+    {OPTION_FORCE, NULL, "--force", false, FOR_INIT | FOR_SCAN | FOR_DIFF | FOR_EXPORT},
     {OPTION_BASELINE, "-b", "--baseline", true, FOR_SCAN},
     {OPTION_TARGET, NULL, "--target", true, FOR_SCAN},
-    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY | FOR_DIFF},
+    {OPTION_FORMAT, "-f", "--format", true, FOR_SCAN | FOR_VERIFY | FOR_DIFF | FOR_EXPORT},
     {OPTION_REPORT, NULL, "--report", true, FOR_SCAN | FOR_DIFF},
     {OPTION_HASH, NULL, "--hash", true, FOR_VERIFY},
     {OPTION_CHECKSUM_FILE, NULL, "--checksum-file", true, FOR_VERIFY},
@@ -64,7 +72,7 @@ static const struct {
     {"algorithms", FIM_COMMAND_ALGORITHMS, 0}, {"hash", FIM_COMMAND_HASH, FOR_HASH},
     {"init", FIM_COMMAND_INIT, FOR_INIT},      {"scan", FIM_COMMAND_SCAN, FOR_SCAN},
     {"info", FIM_COMMAND_INFO, FOR_INFO},      {"verify", FIM_COMMAND_VERIFY, FOR_VERIFY},
-    {"diff", FIM_COMMAND_DIFF, FOR_DIFF},
+    {"diff", FIM_COMMAND_DIFF, FOR_DIFF},      {"export", FIM_COMMAND_EXPORT, FOR_EXPORT},
 };
 
 static fim_status usage_error(fim_args_error *error, const char *message, const char *subject) {
@@ -282,6 +290,9 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     case FIM_COMMAND_INFO:
         missing = "no baseline given";
         break;
+    case FIM_COMMAND_EXPORT:
+        missing = "no baseline or report given";
+        break;
     case FIM_COMMAND_SCAN:
         limit = 0;
         break;
@@ -318,7 +329,7 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
     if (args->command == FIM_COMMAND_SCAN && args->baseline == NULL) {
         return usage_error(error, "no baseline given (use --baseline)", NULL);
     }
-    if (args->format == FIM_FORMAT_CSV) {
+    if (args->format == FIM_FORMAT_CSV && args->command != FIM_COMMAND_EXPORT) {
         return usage_error(error, "this command cannot write the format", "csv");
     }
     if (args->command == FIM_COMMAND_INFO) {

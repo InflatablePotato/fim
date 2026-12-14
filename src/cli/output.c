@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/path.h"
+#include "fs/fs.h"
 
 static bool is_control(const unsigned char *s, size_t length) {
     if (length == 1) {
@@ -87,6 +88,14 @@ fim_status fim_print_bytes(fim_status status, char *text, size_t size) {
     }
     free(text);
     return status;
+}
+
+fim_status fim_print_exactly(const char *data, size_t size) {
+    fim_status status = fim_fs_set_binary_stdout();
+    if (status == FIM_OK && size > 0) {
+        (void)fwrite(data, 1, size, stdout); /* the flush finds errors */
+    }
+    return status == FIM_OK ? fim_flush_stdout() : status;
 }
 
 void fim_print_message(const char *name, const char *message) {

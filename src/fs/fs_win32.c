@@ -3,6 +3,8 @@
 
 #include "fs/fs.h"
 
+#include <fcntl.h>
+#include <io.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -1122,6 +1124,10 @@ fim_status fim_fs_init(int *argc, char ***argv) {
     *argc = count;
     *argv = args;
     return FIM_OK;
+}
+
+fim_status fim_fs_set_binary_stdout(void) {
+    return _setmode(_fileno(stdout), _O_BINARY) == -1 ? FIM_ERR_IO : FIM_OK;
 }
 
 void fim_fs_args_free(int argc, char **argv) {

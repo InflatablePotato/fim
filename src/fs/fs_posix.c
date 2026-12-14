@@ -808,6 +808,10 @@ fim_status fim_fs_init(int *argc, char ***argv) {
     return FIM_OK;
 }
 
+fim_status fim_fs_set_binary_stdout(void) {
+    return FIM_OK;
+}
+
 void fim_fs_args_free(int argc, char **argv) {
     (void)argc;
     (void)argv;

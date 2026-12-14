@@ -191,4 +191,7 @@ fim_status fim_fs_host_name(char **name);
 fim_status fim_fs_init(int *argc, char ***argv);
 void fim_fs_args_free(int argc, char **argv);
 
+/* Stops Windows from changing line ends on standard output, before anything is written to it. */
+fim_status fim_fs_set_binary_stdout(void);
+
 #endif

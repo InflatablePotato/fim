@@ -71,6 +71,11 @@ void fim_report_free(fim_report *report);
 fim_status fim_report_write(const fim_report *report, bool with_unchanged, char **text,
                             size_t *size);
 
+#define FIM_REPORT_FORMAT "fim-report"
+
+/* Tells whether data says that it is a report. Nothing else is checked. */
+fim_status fim_report_recognise(const char *data, size_t size, bool *is_report);
+
 /*
  * Parses untrusted JSON and checks every field. Returns FIM_ERR_BASELINE with *error filled in, or
  * FIM_ERR_NO_MEMORY. On success the caller calls fim_report_free.

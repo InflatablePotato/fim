@@ -13,5 +13,6 @@ int fim_run_scan(const fim_args *args);
 int fim_run_info(const fim_args *args);
 int fim_run_verify(const fim_args *args);
 int fim_run_diff(const fim_args *args);
+int fim_run_export(const fim_args *args);
 
 #endif

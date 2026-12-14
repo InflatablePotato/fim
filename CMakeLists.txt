@@ -73,6 +73,7 @@ add_library(fim_core STATIC
   src/cli/args.c
   src/cli/baseline_file.c
   src/cli/cmd_diff.c
+  src/cli/cmd_export.c
   src/cli/cmd_hash.c
   src/cli/cmd_info.c
   src/cli/cmd_init.c
@@ -93,7 +94,9 @@ add_library(fim_core STATIC
   src/crypto/digest.c
   src/crypto/random.c
   src/reporting/buffer.c
+  src/reporting/csv.c
   src/reporting/report.c
+  src/reporting/report_read.c
   src/reporting/text.c
   src/verification/checksum_file.c
 )

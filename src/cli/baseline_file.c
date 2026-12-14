@@ -58,6 +58,22 @@ fim_status fim_read_file(const char *path, char **data, size_t *size) {
     return status;
 }
 
+void fim_print_parse_error(const char *path, const char *kind, fim_status status,
+                           const fim_baseline_error *error) {
+    if (status != FIM_ERR_BASELINE) {
+        fim_print_message(path, fim_status_message(status));
+        return;
+    }
+    char message[256];
+    if (error->entry > 0) {
+        (void)snprintf(message, sizeof message, "invalid %s: entry %zu: %s", kind, error->entry,
+                       error->message);
+    } else {
+        (void)snprintf(message, sizeof message, "invalid %s: %s", kind, error->message);
+    }
+    fim_print_message(path, message);
+}
+
 int fim_load_baseline(const char *path, fim_baseline *baseline) {
     char *data;
     size_t size;
@@ -69,17 +85,8 @@ int fim_load_baseline(const char *path, fim_baseline *baseline) {
     fim_baseline_error error;
     status = fim_baseline_parse(data, size, baseline, &error);
     free(data);
-    if (status == FIM_ERR_BASELINE) {
-        char message[256];
-        if (error.entry > 0) {
-            (void)snprintf(message, sizeof message, "invalid baseline: entry %zu: %s", error.entry,
-                           error.message);
-        } else {
-            (void)snprintf(message, sizeof message, "invalid baseline: %s", error.message);
-        }
-        fim_print_message(path, message);
-    } else if (status != FIM_OK) {
-        fim_print_message(path, fim_status_message(status));
+    if (status != FIM_OK) {
+        fim_print_parse_error(path, "baseline", status, &error);
     }
     return fim_status_exit_code(status);
 }

@@ -12,6 +12,10 @@
  */
 int fim_load_baseline(const char *path, fim_baseline *baseline);
 
+/* Prints why a file could not be parsed. kind is the word for what it should be. */
+void fim_print_parse_error(const char *path, const char *kind, fim_status status,
+                           const fim_baseline_error *error);
+
 /* Reads a whole regular file, and no link. The caller frees *data. */
 fim_status fim_read_file(const char *path, char **data, size_t *size);
 
