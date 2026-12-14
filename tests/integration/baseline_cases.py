@@ -210,6 +210,16 @@ class BaselineCases:
         self.assertEqual(stderr, "fim: base.fim: the baseline uses another algorithm\n")
         self.assertEqual((code, stdout), (2, ""))
 
+    def test_sha3_256(self):
+        self.make_tree()
+        self.init("-a", "sha3-256")
+        self.assertEqual(self.load()["algorithm"], "sha3-256")
+        digest = hashlib.sha3_256(b"x").hexdigest()
+        self.assertEqual(self.entries()["dir-x"]["hash"], "sha3-256:" + digest)
+        self.scan([], 0)
+        self.rewrite_file("root/dir-x", b"y")
+        self.scan(["[MOD]  dir-x"], 1)
+
     # Options recorded in the baseline
 
     def check_options(self, *args, **expected):

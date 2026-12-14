@@ -33,27 +33,30 @@ LINUX = sys.platform.startswith("linux")
 MACOS = sys.platform == "darwin"
 SKIPPED = 77
 BUFFER_SIZE = 65536  # FIM_READ_CHUNK_SIZE in src/core/hash_file.h
-LABELS = {"sha256": "SHA-256", "sha512": "SHA-512"}
+LABELS = {"sha256": "SHA-256", "sha512": "SHA-512", "sha3-256": "SHA3-256"}
 
 EMPTY = {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "sha512": "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
     "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+    "sha3-256": "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
 }
 
-# FIPS 180 example messages: "abc", 448 bits, 896 bits.
+# FIPS 180 and 202 example messages: "abc", 448 bits, 896 bits.
 NIST_VECTORS = [
     (
         b"abc",
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
         "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
     ),
     (
         b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
         "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c335"
         "96fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
+        "41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376",
     ),
     (
         b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn"
@@ -61,6 +64,7 @@ NIST_VECTORS = [
         "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
         "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018"
         "501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+        "916f6061fe879741ca6469b43971dfdb28b1a32dc36cb3254e812be27aad1d18",
     ),
 ]
 
@@ -907,16 +911,16 @@ class CliTest(BaselineCases, unittest.TestCase):
         self.check_content(b"", EMPTY)
 
     def test_nist_vectors(self):
-        for message, sha256, sha512 in NIST_VECTORS:
+        for message, *digests in NIST_VECTORS:
             with self.subTest(bits=8 * len(message)):
-                self.check_content(message, {"sha256": sha256, "sha512": sha512})
+                self.check_content(message, dict(zip(LABELS, digests)))
 
     def reference_digest(self, algorithm, name):
-        """An independent digest: coreutils on Linux, hashlib elsewhere."""
-        if LINUX:
+        """An independent digest: coreutils on Linux, if it has the algorithm, or hashlib."""
+        if LINUX and algorithm != "sha3-256":
             output = subprocess.check_output([f"{algorithm}sum", self.path(name)], timeout=300)
             return output.split()[0].decode("ascii")
-        digest = hashlib.new(algorithm)
+        digest = hashlib.new(algorithm.replace("-", "_"))
         with open(self.path(name), "rb") as file:
             while chunk := file.read(1 << 20):
                 digest.update(chunk)
@@ -991,7 +995,10 @@ class CliTest(BaselineCases, unittest.TestCase):
     # Other commands
 
     def test_algorithms(self):
-        self.check_ok(["algorithms"], "sha256  SHA-256 (default)\nsha512  SHA-512\n")
+        self.check_ok(
+            ["algorithms"],
+            "sha256    SHA-256 (default)\nsha512    SHA-512\nsha3-256  SHA3-256\n",
+        )
 
     def test_version_and_help(self):
         code, stdout, stderr = self.run_fim("--version")

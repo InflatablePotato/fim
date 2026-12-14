@@ -6,7 +6,7 @@
 
 #include "core/status.h"
 
-typedef enum { FIM_ALG_SHA256 = 0, FIM_ALG_SHA512, FIM_ALG_COUNT } fim_algorithm;
+typedef enum { FIM_ALG_SHA256 = 0, FIM_ALG_SHA512, FIM_ALG_SHA3_256, FIM_ALG_COUNT } fim_algorithm;
 
 #define FIM_ALG_DEFAULT FIM_ALG_SHA256
 

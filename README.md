@@ -30,7 +30,7 @@ Digest:    sha256:9f2c6b1e4d...
 
 | Option | Meaning |
 | --- | --- |
-| `-a`, `--algorithm <name>` | `sha256` (default) or `sha512` |
+| `-a`, `--algorithm <name>` | `sha256` (default), `sha512` or `sha3-256` |
 | `-e`, `--exclude <pattern>` | Skip matching paths inside directories; repeatable |
 | `--exclude-icase` | Ignore the case of ASCII letters in patterns |
 | `--follow-symlinks` | Follow symbolic links, and junctions on Windows |

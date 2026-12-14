@@ -63,7 +63,7 @@ static int usage_failure(const fim_args_error *error) {
 static fim_status print_algorithms(void) {
     for (int i = 0; i < FIM_ALG_COUNT; i++) {
         fim_algorithm algorithm = (fim_algorithm)i;
-        (void)printf("%s  %s%s\n", fim_algorithm_name(algorithm), fim_algorithm_label(algorithm),
+        (void)printf("%-8s  %s%s\n", fim_algorithm_name(algorithm), fim_algorithm_label(algorithm),
                      algorithm == FIM_ALG_DEFAULT ? " (default)" : "");
     }
     return fim_flush_stdout();
