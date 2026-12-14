@@ -1,5 +1,6 @@
 #include "cli/baseline_file.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,12 +129,12 @@ int fim_load_public_key(const char *path, fim_key **key) {
     return fim_status_exit_code(status);
 }
 
-char *fim_signature_path(const char *baseline) {
+char *fim_signature_path(const char *file) {
     static const char suffix[] = ".sig";
-    size_t length = strlen(baseline);
+    size_t length = strlen(file);
     char *path = malloc(length + sizeof suffix);
     if (path != NULL) {
-        memcpy(path, baseline, length);
+        memcpy(path, file, length);
         memcpy(path + length, suffix, sizeof suffix);
     }
     return path;
@@ -188,8 +189,8 @@ static int verify(const fim_key *key, const char *path, fim_baseline_file *file)
         return FIM_EXIT_OK;
     }
     fim_print_message(file->path, status == FIM_ERR_SIGNATURE
-                                      ? "invalid signature: the baseline or its signature is not "
-                                        "what was signed with this key"
+                                      ? "invalid signature: the file or its signature is not what "
+                                        "was signed with this key"
                                       : fim_status_message(status));
     return fim_status_exit_code(status);
 }
@@ -243,6 +244,25 @@ int fim_parse_baseline(const fim_baseline_file *file, fim_baseline *baseline) {
     fim_status status = fim_baseline_parse(file->data, file->size, baseline, &error);
     if (status != FIM_OK) {
         fim_print_parse_error(file->path, "baseline", status, &error);
+    }
+    return fim_status_exit_code(status);
+}
+
+int fim_parse_signed_checksums(const fim_baseline_file *file, const fim_algorithm *algorithm,
+                               fim_checksums *checksums) {
+    uint64_t line;
+    fim_status status =
+        fim_checksums_parse_signed(file->data, file->size, algorithm, checksums, &line);
+    if (status == FIM_ERR_BASELINE && line > 0) {
+        char message[160];
+        (void)snprintf(message, sizeof message,
+                       "line %" PRIu64 " is not allowed in a signed checksum file (it needs a "
+                       "known algorithm, a digest and a file name without a path)",
+                       line);
+        fim_print_message(file->path, message);
+    } else if (status != FIM_OK) {
+        fim_print_message(file->path, status == FIM_ERR_BASELINE ? "contains no checksums"
+                                                                 : fim_status_message(status));
     }
     return fim_status_exit_code(status);
 }

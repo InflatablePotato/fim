@@ -165,6 +165,7 @@ static void test_baseline_commands(void) {
 
 static void test_signing_commands(void) {
 #define ID "4f1c9a2e-7b3d-4e8a-9c21-5d6e7f8a9b0c"
+#define HEX "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     CHECK(PARSE("keygen", "--out", "a.key") == FIM_OK && args.command == FIM_COMMAND_KEYGEN);
     CHECK_STR(args.output, "a.key");
     CHECK(!args.no_passphrase && args.passphrase_file == NULL && args.passphrase_env == NULL);
@@ -186,8 +187,12 @@ static void test_signing_commands(void) {
     check_usage_error(PARSE("keygen"), "no output file given (use --out)", NULL);
     check_usage_error(PARSE("keygen", "--out", "a", "b"), "unexpected argument", "b");
     check_usage_error(PARSE("sign", "b"), "no private key given (use --key)", NULL);
-    check_usage_error(PARSE("sign", "--key", "k"), "no baseline given", NULL);
+    check_usage_error(PARSE("sign", "--key", "k"), "no baseline or checksum file given", NULL);
     check_usage_error(PARSE("check-sig", "b"), "no public key given (use --pubkey)", NULL);
+    CHECK(PARSE("verify", "--checksum-file", "s", "--pubkey", "p") == FIM_OK);
+    CHECK_STR(args.pubkey, "p");
+    check_usage_error(PARSE("verify", "--hash", "sha256:" HEX, "--pubkey", "p", "f"),
+                      "--pubkey needs --checksum-file", NULL);
     const char *exclusive = "the passphrase options exclude each other";
     check_usage_error(
         PARSE("sign", "b", "--key", "k", "--passphrase-env", "P", "--passphrase-file", "p"),

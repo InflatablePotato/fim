@@ -16,7 +16,7 @@ int fim_run_check_sig(const fim_args *args) {
         return exit_code;
     }
     fim_buffer text = {0};
-    fim_text_field(&text, "Baseline:", args->baseline);
+    fim_text_field(&text, "File:", args->baseline);
     fim_text_field(&text, "Signature:", "valid");
     fim_text_field(&text, "Key:", file.signature.key_fingerprint);
     fim_baseline_file_free(&file);

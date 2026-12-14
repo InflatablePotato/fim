@@ -191,20 +191,27 @@ static fim_status add_item(fim_checksums *checksums, fim_checksum *item) {
     return FIM_OK;
 }
 
+/* Finds the line at *start, without its end, and moves *start to the next one. */
+static const char *next_line(const char *data, size_t size, size_t *start, size_t *length) {
+    const char *line = data + *start;
+    const char *end = memchr(line, '\n', size - *start);
+    *length = end != NULL ? (size_t)(end - line) : size - *start;
+    *start += *length + 1;
+    if (*length > 0 && line[*length - 1] == '\r') {
+        (*length)--;
+    }
+    return line;
+}
+
 fim_status fim_checksums_parse(const char *data, size_t size, const fim_algorithm *algorithm,
                                fim_checksums *checksums) {
     *checksums = (fim_checksums){0};
     uint64_t number = 0;
     size_t start = 0;
     while (start < size) {
-        const char *line = data + start;
-        const char *end = memchr(line, '\n', size - start);
-        size_t length = end != NULL ? (size_t)(end - line) : size - start;
-        start += length + 1;
+        size_t length;
+        const char *line = next_line(data, size, &start, &length);
         number++;
-        if (length > 0 && line[length - 1] == '\r') {
-            length--;
-        }
         if (length == 0 || line[0] == '#') {
             continue;
         }
@@ -219,6 +226,40 @@ fim_status fim_checksums_parse(const char *data, size_t size, const fim_algorith
         }
     }
     return FIM_OK;
+}
+
+/* ':' is there for Windows, where "C:name" is in another directory and "name:x" is a stream. */
+static bool is_bare_name(const char *name) {
+    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && strpbrk(name, "/\\:") == NULL;
+}
+
+fim_status fim_checksums_parse_signed(const char *data, size_t size, const fim_algorithm *algorithm,
+                                      fim_checksums *checksums, uint64_t *bad_line) {
+    *checksums = (fim_checksums){0};
+    *bad_line = 0;
+    uint64_t number = 0;
+    size_t start = 0;
+    while (start < size) {
+        size_t length;
+        const char *line = next_line(data, size, &start, &length);
+        fim_checksum item = {.line = ++number};
+        fim_status status = FIM_OK;
+        if (length > 0 && line[0] != '\\') {
+            status = parse_line(line, length, algorithm, &item);
+        }
+        if (status == FIM_OK && (!item.is_valid || !is_bare_name(item.name))) {
+            free(item.name);
+            *bad_line = number;
+            status = FIM_ERR_BASELINE;
+        } else if (status == FIM_OK) {
+            status = add_item(checksums, &item);
+        }
+        if (status != FIM_OK) {
+            fim_checksums_free(checksums);
+            return status;
+        }
+    }
+    return checksums->count > 0 ? FIM_OK : FIM_ERR_BASELINE;
 }
 
 void fim_checksums_free(fim_checksums *checksums) {

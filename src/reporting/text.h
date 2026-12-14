@@ -8,6 +8,9 @@
 
 void fim_text_field(fim_buffer *b, const char *label, const char *text);
 
+/* Whether the signature was checked, and with which key. */
+void fim_text_signature(fim_buffer *b, const fim_signature_info *signature);
+
 /* Two lines: the exclusions and the other options of a baseline. */
 void fim_text_options(fim_buffer *b, const fim_baseline_options *options);
 /* The first of these lines, only if something is excluded. */

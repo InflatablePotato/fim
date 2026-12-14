@@ -44,6 +44,26 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
         require(choice == FIM_ALG_COUNT || item->algorithm == algorithm, "wrong algorithm");
     }
     require(valid == checksums.valid_count, "wrong count");
+
+    /* The strict form accepts only a part of this, with the same result. */
+    fim_checksums strict;
+    uint64_t bad_line;
+    if (fim_checksums_parse_signed((const char *)data + 1, size - 1,
+                                   choice < FIM_ALG_COUNT ? &algorithm : NULL, &strict,
+                                   &bad_line) == FIM_OK) {
+        require(strict.count > 0 && strict.count == checksums.count, "strict: other lines");
+        require(strict.valid_count == strict.count, "strict: invalid line");
+        for (size_t i = 0; i < strict.count; i++) {
+            const char *name = strict.items[i].name;
+            require(strcmp(name, checksums.items[i].name) == 0, "strict: other name");
+            require(strcmp(strict.items[i].digest, checksums.items[i].digest) == 0,
+                    "strict: other digest");
+            require(strpbrk(name, "/\\:") == NULL && strcmp(name, "..") != 0, "strict: path");
+        }
+        fim_checksums_free(&strict);
+    } else {
+        require(strict.count == 0 && strict.items == NULL, "strict: not freed");
+    }
     fim_checksums_free(&checksums);
     return 0;
 }
