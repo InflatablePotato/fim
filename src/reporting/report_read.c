@@ -211,7 +211,9 @@ static fim_status parse_conditions(yyjson_val *counts, yyjson_val *conditions, f
                                    fim_baseline_error *error) {
     const char *names[FIM_RESULT_COUNT + 1];
     uint64_t numbers[FIM_RESULT_COUNT + 1];
-    memcpy(names, fim_report_count_names, sizeof fim_report_count_names);
+    for (int i = 0; i < FIM_RESULT_COUNT; i++) {
+        names[i] = fim_report_count_names[i];
+    }
     names[FIM_RESULT_COUNT] = "excluded";
     fim_status status = fim_json_numbers(counts, names, FIM_RESULT_COUNT + 1, numbers, error);
     if (status != FIM_OK) {

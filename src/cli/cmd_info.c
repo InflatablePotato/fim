@@ -8,7 +8,7 @@
 static fim_status print_json(const char *file, const fim_baseline *baseline) {
     fim_json_writer w;
     yyjson_mut_val *root;
-    yyjson_mut_val *object;
+    yyjson_mut_val *object = NULL;
     fim_status status = fim_json_start(&w, "fim-info", &root);
     char *copy = NULL;
     if (status == FIM_OK) {
