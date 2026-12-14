@@ -21,8 +21,10 @@
 #include <sys/param.h>
 #endif
 #include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <termios.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/magic.h>
@@ -30,7 +32,9 @@
 #include <sys/xattr.h>
 #endif
 
+#include "core/interrupt.h"
 #include "crypto/random.h"
+#include "crypto/sign.h"
 
 static fim_status status_from_errno(int error) {
     switch (error) {
@@ -547,6 +551,14 @@ fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *
     return FIM_ERR_NOT_FOUND;
 }
 
+fim_status fim_fs_check_private(const fim_node *node) {
+    struct stat info;
+    if (fstat((int)node->handle, &info) != 0) {
+        return status_from_errno(errno);
+    }
+    return (info.st_mode & (S_IRWXG | S_IRWXO)) == 0 ? FIM_OK : FIM_ERR_KEY_EXPOSED;
+}
+
 struct fim_output {
     fim_node directory;
     char *name;
@@ -834,6 +846,113 @@ bool fim_fs_is_terminal(FILE *stream) {
 bool fim_fs_has_environment(const char *name) {
     const char *value = getenv(name);
     return value != NULL && value[0] != '\0';
+}
+
+fim_status fim_fs_environment(const char *name, char **value) {
+    *value = NULL;
+    const char *found = getenv(name);
+    if (found == NULL) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    *value = strdup(found);
+    return *value == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+}
+
+/* Waits until a byte can be read. poll does not work with /dev/tty on macOS. */
+static fim_status wait_for_input(int fd) {
+    for (;;) {
+        if (fim_interrupted()) {
+            return FIM_ERR_INTERRUPTED;
+        }
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(fd, &readable);
+        struct timeval timeout = {.tv_usec = 100000}; /* a signal can arrive just before the call */
+        int ready = select(fd + 1, &readable, NULL, NULL, &timeout);
+        if (ready > 0) {
+            return FIM_OK;
+        }
+        if (ready < 0 && errno != EINTR) {
+            return FIM_ERR_IO;
+        }
+    }
+}
+
+/* The terminal hands over whole lines. The end of the input also ends the line. */
+static fim_status read_line(int fd, char *buffer, size_t capacity, size_t *size) {
+    for (;;) {
+        fim_status status = wait_for_input(fd);
+        if (status != FIM_OK) {
+            return status;
+        }
+        char c;
+        ssize_t count = read(fd, &c, 1);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count < 0) {
+            return FIM_ERR_IO;
+        }
+        if (count == 0 || c == '\n') {
+            buffer[*size] = '\0';
+            return FIM_OK;
+        }
+        if (*size + 1 == capacity) {
+            return FIM_ERR_TOO_LARGE;
+        }
+        buffer[(*size)++] = c;
+    }
+}
+
+static fim_status write_text(int fd, const char *text) {
+    size_t left = strlen(text);
+    while (left > 0) {
+        ssize_t count = write(fd, text, left);
+        if (count < 0 && errno != EINTR) {
+            return FIM_ERR_IO;
+        }
+        if (count > 0) {
+            text += count;
+            left -= (size_t)count;
+        }
+    }
+    return FIM_OK;
+}
+
+fim_status fim_fs_read_secret(const char *prompt, char *buffer, size_t capacity, size_t *size) {
+    *size = 0;
+    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) {
+        return FIM_ERR_NOT_FOUND;
+    }
+    struct termios before;
+    if (fd >= FD_SETSIZE || tcgetattr(fd, &before) != 0) {
+        (void)close(fd);
+        return FIM_ERR_IO;
+    }
+    struct termios silent = before;
+    silent.c_lflag &= ~(tcflag_t)(ECHO | ECHONL);
+    silent.c_lflag |= ICANON | ISIG;
+    /* Ctrl-Z would leave the terminal to the shell without echo. */
+    silent.c_cc[VSUSP] = _POSIX_VDISABLE;
+    fim_status status = tcsetattr(fd, TCSAFLUSH, &silent) == 0 ? FIM_OK : FIM_ERR_IO;
+    if (status == FIM_OK) {
+        status = write_text(fd, prompt);
+    }
+    if (status == FIM_OK) {
+        status = read_line(fd, buffer, capacity, size);
+    }
+    /* This also throws away the rest of a line that was too long. */
+    if (tcsetattr(fd, TCSAFLUSH, &before) != 0 && status == FIM_OK) {
+        status = FIM_ERR_IO;
+    }
+    (void)write_text(fd, "\n"); /* only for looks, like the line end that was not shown */
+    (void)close(fd);
+    if (status != FIM_OK) {
+        fim_secret_clear(buffer, capacity);
+        *size = 0;
+    }
+    return status;
 }
 
 fim_status fim_fs_set_binary_stdout(void) {

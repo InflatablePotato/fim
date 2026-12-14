@@ -6,6 +6,7 @@
 #include "core/clock.h"
 #include "core/exclude.h"
 #include "core/path.h"
+#include "crypto/random.h"
 #include "version.h"
 
 fim_status fim_json_invalid(fim_baseline_error *error, const char *message) {
@@ -53,20 +54,6 @@ const char *fim_json_text(yyjson_val *value) {
 bool fim_json_number(yyjson_val *value, uint64_t max, uint64_t *number) {
     *number = yyjson_get_uint(value);
     return yyjson_is_uint(value) && *number <= max;
-}
-
-static bool is_uuid(const char *text) {
-    static const char form[] = "00000000-0000-0000-0000-000000000000";
-    if (strlen(text) != sizeof form - 1) {
-        return false;
-    }
-    for (size_t i = 0; i < sizeof form - 1; i++) {
-        bool is_hex = (text[i] >= '0' && text[i] <= '9') || (text[i] >= 'a' && text[i] <= 'f');
-        if (form[i] == '-' ? text[i] != '-' : !is_hex) {
-            return false;
-        }
-    }
-    return true;
 }
 
 static bool is_letter(char c) {
@@ -311,7 +298,7 @@ fim_status fim_json_identity(const fim_json_identity_values *values, fim_baselin
     const char *platform = fim_json_text(values->platform);
     const char *root = fim_json_text(values->root);
     const char *algorithm = fim_json_text(values->algorithm);
-    if (id == NULL || !is_uuid(id)) {
+    if (id == NULL || !fim_uuid_text_is_valid(id)) {
         return fim_json_invalid(error, "invalid or missing \"id\"");
     }
     if (created == NULL || !fim_time_text_is_valid(created)) {

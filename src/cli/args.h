@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/clock.h"
 #include "core/status.h"
 #include "crypto/digest.h"
 
@@ -18,7 +19,10 @@ typedef enum {
     FIM_COMMAND_INFO,
     FIM_COMMAND_VERIFY,
     FIM_COMMAND_DIFF,
-    FIM_COMMAND_EXPORT
+    FIM_COMMAND_EXPORT,
+    FIM_COMMAND_KEYGEN,
+    FIM_COMMAND_SIGN,
+    FIM_COMMAND_CHECK_SIG
 } fim_command;
 
 typedef enum { FIM_FORMAT_TEXT, FIM_FORMAT_JSON, FIM_FORMAT_CSV } fim_format;
@@ -28,12 +32,20 @@ typedef struct {
     fim_algorithm algorithm;
     bool algorithm_given;
     bool force;
-    const char *output;   /* NULL if not given, like the next five; these point into argv */
-    const char *baseline; /* also set for info, whose only argument it is */
+    const char *output;   /* NULL if not given, like the others here; these point into argv. Also
+                           * --out of keygen */
+    const char *baseline; /* also set for info, sign and check-sig, whose only argument it is */
     const char *target;
     const char *report;
     const char *hash; /* valid for fim_checksum_from_text */
     const char *checksum_file;
+    const char *pubkey;
+    const char *key;
+    const char *passphrase_file;
+    const char *passphrase_env;
+    const char *expect_id;               /* a valid UUID */
+    char not_before[FIM_TIME_TEXT_SIZE]; /* a valid time, or empty */
+    bool no_passphrase;
     bool ignore_missing;
     bool quiet;
     bool verbose;

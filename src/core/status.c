@@ -52,6 +52,16 @@ const char *fim_status_message(fim_status status) {
         return "already exists (use --force to replace it)";
     case FIM_ERR_BASELINE:
         return "invalid baseline";
+    case FIM_ERR_SIGNATURE:
+        return "invalid signature";
+    case FIM_ERR_KEY:
+        return "not a valid Ed25519 key of this kind in PEM form";
+    case FIM_ERR_KEY_EXPOSED:
+        return "other users can read this secret (restrict the permissions of the file)";
+    case FIM_ERR_PASSPHRASE:
+        return "wrong passphrase";
+    case FIM_ERR_TOO_LARGE:
+        return "too large";
     case FIM_ERR_INTERRUPTED:
         return "interrupted";
     }
@@ -67,6 +77,8 @@ int fim_status_exit_code(fim_status status) {
         return FIM_EXIT_USAGE;
     case FIM_ERR_BASELINE:
         return FIM_EXIT_BASELINE;
+    case FIM_ERR_SIGNATURE:
+        return FIM_EXIT_SIGNATURE;
     default:
         return FIM_EXIT_IO;
     }

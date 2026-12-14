@@ -30,16 +30,23 @@ typedef enum {
     FIM_ERR_CRYPTO,
     FIM_ERR_EXISTS,
     FIM_ERR_BASELINE,
+    FIM_ERR_SIGNATURE,
+    FIM_ERR_KEY,
+    FIM_ERR_KEY_EXPOSED,
+    FIM_ERR_PASSPHRASE,
+    FIM_ERR_TOO_LARGE,
     FIM_ERR_INTERRUPTED
 } fim_status;
 
-/* Process exit codes, spec section 7.3. Code 5 arrives with signatures. */
+/* Process exit codes, spec section 7.3. 5 means only that a signature does not vouch for a
+ * baseline. */
 enum {
     FIM_EXIT_OK = 0,
     FIM_EXIT_DIFFERENCES = 1,
     FIM_EXIT_USAGE = 2,
     FIM_EXIT_IO = 3,
-    FIM_EXIT_BASELINE = 4
+    FIM_EXIT_BASELINE = 4,
+    FIM_EXIT_SIGNATURE = 5
 };
 
 /* Short description for users. Never NULL. */

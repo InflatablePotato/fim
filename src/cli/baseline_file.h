@@ -4,13 +4,52 @@
 /* What the commands that use a baseline have in common. */
 
 #include "baseline/baseline.h"
+#include "baseline/signature.h"
+#include "cli/args.h"
 #include "fs/fs.h"
 
 /*
- * Reads and checks a baseline file. Prints the reason if that fails, and returns the exit code. On
- * success, which is FIM_EXIT_OK, the caller calls fim_baseline_free.
+ * The bytes of a baseline file, read once. They are verified first and parsed afterwards, so that
+ * nobody can exchange the file in between.
  */
-int fim_load_baseline(const char *path, fim_baseline *baseline);
+typedef struct {
+    const char *path; /* as named by the user, who keeps it */
+    char *data;
+    size_t size;
+    fim_signature_info signature;
+} fim_baseline_file;
+
+/*
+ * Each of these prints the reason if it fails, and returns the exit code. On success, which is
+ * FIM_EXIT_OK, the caller frees the result.
+ */
+
+/* Reads the key given with --pubkey. *key is NULL if path is NULL. */
+int fim_load_public_key(const char *path, fim_key **key);
+
+/*
+ * Reads a baseline file, without parsing it. With a key, a valid signature by it is required, or
+ * this fails with FIM_EXIT_SIGNATURE. Without one, this only warns if there is a signature.
+ */
+int fim_read_baseline(const char *path, const fim_key *key, fim_baseline_file *file);
+
+/* Reads only the baseline, and does not look for a signature. */
+int fim_read_baseline_bytes(const char *path, fim_baseline_file *file);
+
+/* Parses the bytes that fim_read_baseline has read. */
+int fim_parse_baseline(const fim_baseline_file *file, fim_baseline *baseline);
+
+/*
+ * Everything that scan and info do with args->baseline: reads it, verifies it if --pubkey is given,
+ * parses it, and checks --expect-id and --not-before. On success the caller calls
+ * fim_baseline_free.
+ */
+int fim_load_baseline(const fim_args *args, fim_signature_info *signature, fim_baseline *baseline);
+
+void fim_baseline_file_free(fim_baseline_file *file);
+
+/* The name of the signature of a baseline, or NULL if there is no memory. The caller frees it. */
+char *fim_signature_path(const char *baseline);
 
 /* Prints why a file could not be parsed. kind is the word for what it should be. */
 void fim_print_parse_error(const char *path, const char *kind, fim_status status,
@@ -18,6 +57,12 @@ void fim_print_parse_error(const char *path, const char *kind, fim_status status
 
 /* Reads a whole regular file, and no link. The caller frees *data. */
 fim_status fim_read_file(const char *path, char **data, size_t *size);
+
+/*
+ * The same for a private key or a passphrase. Returns FIM_ERR_KEY_EXPOSED, without reading it, if
+ * other users can read the file. The caller frees *data with fim_secret_free.
+ */
+fim_status fim_read_secret_file(const char *path, char **data, size_t *size);
 
 /* Opens a directory named by the user and finds its absolute path, which the caller frees. */
 fim_status fim_open_root(const char *path, const fim_open_options *options, fim_node *root,

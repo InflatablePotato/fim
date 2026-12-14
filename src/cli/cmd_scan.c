@@ -59,9 +59,10 @@ static void print_partial_results(const fim_args *args, fim_comparison *comparis
 }
 
 /* Fills in what is known before the scan. */
-static fim_status describe_scan(const fim_args *args, const fim_baseline *baseline,
-                                const char *target, fim_report *report) {
-    fim_status status = fim_report_start(report, args->baseline, baseline);
+static fim_status describe_scan(const fim_args *args, const fim_signature_info *signature,
+                                const fim_baseline *baseline, const char *target,
+                                fim_report *report) {
+    fim_status status = fim_report_start(report, args->baseline, signature, baseline);
     if (status == FIM_OK) {
         status = fim_copy_text(target, &report->target);
     }
@@ -111,14 +112,15 @@ static fim_status compare_tree(const fim_args *args, const fim_node *root, scan_
     return status == FIM_OK ? fim_report_finish(report, run->comparison) : status;
 }
 
-static int scan_root(const fim_args *args, const fim_baseline *baseline, const fim_node *root,
-                     const char *target, fim_output *report_file) {
+static int scan_root(const fim_args *args, const fim_signature_info *signature,
+                     const fim_baseline *baseline, const fim_node *root, const char *target,
+                     fim_output *report_file) {
     fim_exclude *exclude = NULL;
     fim_exclude *extra = NULL;
     scan_run run = {.baseline = baseline};
     fim_report report;
     const char *subject = target;
-    fim_status status = describe_scan(args, baseline, target, &report);
+    fim_status status = describe_scan(args, signature, baseline, target, &report);
     if (status == FIM_OK) {
         status = fim_exclude_new((const char *const *)baseline->options.exclude,
                                  baseline->options.exclude_count, baseline->options.exclude_icase,
@@ -187,8 +189,8 @@ static const char *find_usage_error(const fim_args *args, const fim_baseline *ba
     return NULL;
 }
 
-static int scan_target(const fim_args *args, const fim_baseline *baseline,
-                       fim_output *report_file) {
+static int scan_target(const fim_args *args, const fim_signature_info *signature,
+                       const fim_baseline *baseline, fim_output *report_file) {
     const char *target = args->target != NULL ? args->target : baseline->root;
     fim_open_options options = {.follow_symlinks = baseline->options.follow_symlinks};
     fim_node root;
@@ -198,16 +200,17 @@ static int scan_target(const fim_args *args, const fim_baseline *baseline,
         fim_print_message(target, fim_status_message(status));
         return fim_status_exit_code(status);
     }
-    int exit_code =
-        scan_root(args, baseline, &root, absolute != NULL ? absolute : target, report_file);
+    int exit_code = scan_root(args, signature, baseline, &root,
+                              absolute != NULL ? absolute : target, report_file);
     (void)fim_fs_close(&root); /* only read from, so nothing can be lost */
     free(absolute);
     return exit_code;
 }
 
 int fim_run_scan(const fim_args *args) {
+    fim_signature_info signature;
     fim_baseline baseline;
-    int exit_code = fim_load_baseline(args->baseline, &baseline);
+    int exit_code = fim_load_baseline(args, &signature, &baseline);
     if (exit_code != FIM_EXIT_OK) {
         return exit_code;
     }
@@ -220,7 +223,7 @@ int fim_run_scan(const fim_args *args) {
     fim_output *report_file;
     exit_code = fim_open_report_file(args, &args->baseline, 1, &report_file);
     if (exit_code == FIM_EXIT_OK) {
-        exit_code = scan_target(args, &baseline, report_file);
+        exit_code = scan_target(args, &signature, &baseline, report_file);
     }
     fim_output_close(report_file);
     fim_baseline_free(&baseline);

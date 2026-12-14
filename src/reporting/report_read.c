@@ -63,6 +63,28 @@ static fim_status parse_time(yyjson_val *value, char text[FIM_TIME_TEXT_SIZE],
     return FIM_OK;
 }
 
+/* Reports of versions before 0.5 have only "not_checked". */
+static fim_status parse_signature(yyjson_val *state, yyjson_val *fingerprint,
+                                  fim_signature_info *signature, fim_baseline_error *error) {
+    enum { COUNT = sizeof fim_signature_names / sizeof fim_signature_names[0] };
+    const char *name = fim_json_text(state);
+    size_t found = name == NULL ? COUNT : find_text(fim_signature_names, COUNT, name);
+    if (found == COUNT) {
+        return fim_json_invalid(error, "unknown or missing \"signature\"");
+    }
+    signature->state = (fim_signature_state)found;
+    if (signature->state != FIM_SIGNATURE_VALID && fingerprint == NULL) {
+        return FIM_OK;
+    }
+    const char *text = fim_json_text(fingerprint);
+    if (signature->state != FIM_SIGNATURE_VALID || text == NULL ||
+        !fim_digest_text_is_valid(FIM_ALG_SHA256, text)) {
+        return fim_json_invalid(error, "\"key_fingerprint\" does not match \"signature\"");
+    }
+    memcpy(signature->key_fingerprint, text, strlen(text) + 1);
+    return FIM_OK;
+}
+
 static fim_status parse_source(yyjson_val *object, fim_report_source *source,
                                fim_baseline_error *error) {
     enum {
@@ -72,6 +94,7 @@ static fim_status parse_source(yyjson_val *object, fim_report_source *source,
         ID,
         CREATED,
         SIGNATURE,
+        FINGERPRINT,
         PLATFORM,
         ROOT,
         ALGORITHM,
@@ -79,9 +102,9 @@ static fim_status parse_source(yyjson_val *object, fim_report_source *source,
         NO_DIGEST,
         N
     };
-    static const char *const names[N] = {"file",      "file_b64",  "file_display", "id",
-                                         "created",   "signature", "platform",     "root",
-                                         "algorithm", "options",   "no_digest"};
+    static const char *const names[N] = {"file",    "file_b64",  "file_display",    "id",
+                                         "created", "signature", "key_fingerprint", "platform",
+                                         "root",    "algorithm", "options",         "no_digest"};
     yyjson_val *values[N];
     fim_status status = fim_json_members(object, names, N, values, error);
     if (status != FIM_OK) {
@@ -102,8 +125,8 @@ static fim_status parse_source(yyjson_val *object, fim_report_source *source,
                                                                .options = values[OPTIONS]},
                                    source->owned, error);
     }
-    if (status == FIM_OK && !yyjson_equals_str(values[SIGNATURE], "not_checked")) {
-        status = fim_json_invalid(error, "unknown or missing \"signature\"");
+    if (status == FIM_OK) {
+        status = parse_signature(values[SIGNATURE], values[FINGERPRINT], &source->signature, error);
     }
     if (status != FIM_OK) {
         return status;

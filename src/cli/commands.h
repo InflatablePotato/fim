@@ -14,5 +14,8 @@ int fim_run_info(const fim_args *args);
 int fim_run_verify(const fim_args *args);
 int fim_run_diff(const fim_args *args);
 int fim_run_export(const fim_args *args);
+int fim_run_keygen(const fim_args *args);
+int fim_run_sign(const fim_args *args);
+int fim_run_check_sig(const fim_args *args);
 
 #endif

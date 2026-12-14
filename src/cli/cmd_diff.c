@@ -205,14 +205,16 @@ static fim_status compare_entries(diff_run *run, fim_comparison *comparison) {
     return status == FIM_OK ? run->status : status;
 }
 
-static fim_status describe_diff(const fim_args *args, const fim_baseline *old,
-                                const fim_baseline *new, fim_report *report) {
-    fim_status status = fim_report_start(report, args->files[0], old);
+static fim_status describe_diff(const fim_args *args, const fim_signature_info *signatures,
+                                const fim_baseline *old, const fim_baseline *new,
+                                fim_report *report) {
+    fim_status status = fim_report_start(report, args->files[0], &signatures[0], old);
     if (status == FIM_OK) {
         status = fim_copy_text(args->files[1], &report->new.file);
     }
     report->is_diff = true;
     report->new.baseline = new;
+    report->new.signature = signatures[1];
     report->platform = new->platform;
     report->includes_unchanged = args->format == FIM_FORMAT_JSON || args->verbose;
     report->other_platform = old->platform != new->platform;
@@ -230,12 +232,13 @@ static fim_status make_side(const fim_baseline *baseline, const fim_baseline *ot
                            options->exclude_icase, &side->exclude);
 }
 
-static int compare_baselines(const fim_args *args, const fim_baseline *old, const fim_baseline *new,
+static int compare_baselines(const fim_args *args, const fim_signature_info *signatures,
+                             const fim_baseline *old, const fim_baseline *new,
                              fim_output *report_file) {
     fim_report report;
     diff_run run = {.status = FIM_OK};
     fim_comparison *comparison = NULL;
-    fim_status status = describe_diff(args, old, new, &report);
+    fim_status status = describe_diff(args, signatures, old, new, &report);
     if (status == FIM_OK) {
         status = make_side(old, new, &run.old);
     }
@@ -278,23 +281,39 @@ static int compare_baselines(const fim_args *args, const fim_baseline *old, cons
     return exit_code;
 }
 
-int fim_run_diff(const fim_args *args) {
-    fim_baseline old;
-    fim_baseline new;
-    int exit_code = fim_load_baseline(args->files[0], &old);
-    if (exit_code != FIM_EXIT_OK) {
-        return exit_code;
+/* Verifies both files before anything in either is looked at. */
+static int read_files(const fim_args *args, fim_baseline_file files[2]) {
+    fim_key *key;
+    int exit_code = fim_load_public_key(args->pubkey, &key);
+    for (size_t i = 0; exit_code == FIM_EXIT_OK && i < 2; i++) {
+        exit_code = fim_read_baseline(args->files[i], key, &files[i]);
     }
-    exit_code = fim_load_baseline(args->files[1], &new);
+    fim_key_free(key);
+    return exit_code;
+}
+
+int fim_run_diff(const fim_args *args) {
+    fim_baseline_file files[2] = {{0}};
+    fim_signature_info signatures[2];
+    fim_baseline baselines[2] = {{0}};
+    int exit_code = read_files(args, files);
+    for (size_t i = 0; i < 2; i++) {
+        signatures[i] = files[i].signature;
+        if (exit_code == FIM_EXIT_OK) {
+            exit_code = fim_parse_baseline(&files[i], &baselines[i]);
+        }
+        fim_baseline_file_free(&files[i]);
+    }
     if (exit_code == FIM_EXIT_OK) {
         fim_output *report_file;
         exit_code = fim_open_report_file(args, args->files, 2, &report_file);
         if (exit_code == FIM_EXIT_OK) {
-            exit_code = compare_baselines(args, &old, &new, report_file);
+            exit_code =
+                compare_baselines(args, signatures, &baselines[0], &baselines[1], report_file);
         }
         fim_output_close(report_file);
-        fim_baseline_free(&new);
     }
-    fim_baseline_free(&old);
+    fim_baseline_free(&baselines[1]);
+    fim_baseline_free(&baselines[0]);
     return exit_code;
 }

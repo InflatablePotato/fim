@@ -172,6 +172,12 @@ void fim_fs_stream_list_free(fim_stream_list *list);
 fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *stream);
 
 /*
+ * Checks through the handle of an open file that only its owner, the current user and the
+ * administrators of the system can read it, and returns FIM_ERR_KEY_EXPOSED if not.
+ */
+fim_status fim_fs_check_private(const fim_node *node);
+
+/*
  * Writing a new file so that other programs see all of it or nothing. fim_output_open looks up the
  * directory once and checks that a file can be created there. It returns FIM_ERR_EXISTS if path
  * exists and replace is not set. On success the caller calls fim_output_close.
@@ -222,6 +228,20 @@ bool fim_fs_is_terminal(FILE *stream);
 
 /* Tells whether an environment variable is set and not empty. */
 bool fim_fs_has_environment(const char *name);
+
+/*
+ * Copies the value of an environment variable. Returns FIM_ERR_NOT_FOUND if it is not set. The
+ * caller frees *value.
+ */
+fim_status fim_fs_environment(const char *name, char **value);
+
+/*
+ * Prints prompt on the terminal, wherever the standard streams lead, and reads one line from it
+ * without showing it. The line end is left out. Returns FIM_ERR_NOT_FOUND if there is no terminal,
+ * and FIM_ERR_TOO_LARGE if the line does not fit with its terminator. The terminal is always put
+ * back as it was. On failure the buffer holds nothing secret.
+ */
+fim_status fim_fs_read_secret(const char *prompt, char *buffer, size_t capacity, size_t *size);
 
 /* Stops Windows from changing line ends on standard output, before anything is written to it. */
 fim_status fim_fs_set_binary_stdout(void);

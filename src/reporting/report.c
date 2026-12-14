@@ -17,6 +17,12 @@ const char *const fim_report_count_names[FIM_RESULT_COUNT] = {
     [FIM_RESULT_SKIPPED] = "skipped",
 };
 
+const char *const fim_signature_names[3] = {
+    [FIM_SIGNATURE_NOT_CHECKED] = "not_checked",
+    [FIM_SIGNATURE_NONE] = "none",
+    [FIM_SIGNATURE_VALID] = "valid",
+};
+
 const char *const fim_similarity_names[] = {
     [FIM_SIMILAR_NO] = "",
     [FIM_SIMILAR_CASE] = "case",
@@ -28,8 +34,9 @@ static fim_status set_now(char text[FIM_TIME_TEXT_SIZE]) {
     return fim_time_format(fim_clock_now(), text) ? FIM_OK : FIM_ERR_IO;
 }
 
-fim_status fim_report_start(fim_report *report, const char *file, const fim_baseline *baseline) {
-    *report = (fim_report){.old = {.baseline = baseline}};
+fim_status fim_report_start(fim_report *report, const char *file,
+                            const fim_signature_info *signature, const fim_baseline *baseline) {
+    *report = (fim_report){.old = {.baseline = baseline, .signature = *signature}};
     fim_status status = set_now(report->started);
     if (status == FIM_OK) {
         status = fim_copy_text(FIM_VERSION, &report->fim_version);
@@ -125,7 +132,11 @@ fim_status fim_report_add_source(fim_json_writer *w, yyjson_mut_val *root, const
     fim_status status = ADD_PATH(w, object, source->file, "file");
     fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "id", baseline->id));
     fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "created", baseline->created));
-    fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "signature", "not_checked"));
+    fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "signature",
+                                             fim_signature_names[source->signature.state]));
+    if (source->signature.state == FIM_SIGNATURE_VALID) {
+        fim_json_add_copy(w, object, "key_fingerprint", source->signature.key_fingerprint);
+    }
     fim_json_check(
         w, yyjson_mut_obj_add_str(doc, object, "platform", fim_platform_name(baseline->platform)));
     fim_json_check(w, yyjson_mut_obj_add_str(doc, object, "root", baseline->root));

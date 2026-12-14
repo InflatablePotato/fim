@@ -51,6 +51,10 @@ class BaselineCases:
         self.assertIn("\nNo baseline digest: ", stdout)
         return stdout
 
+    @staticmethod
+    def not_checked(baseline):
+        return f"{baseline}.sig: warning: the signature was not checked (use --pubkey)"
+
     def load(self, name="base.fim"):
         with open(self.path(name), encoding="utf-8") as file:
             return json.load(file)
@@ -665,7 +669,7 @@ class BaselineCases:
         stdout = self.scan([], 0, baseline=output)
         self.assertIn("\nExcluded by the baseline: 1\n", stdout)
         self.write(output + ".sig", b"signature")
-        stdout = self.scan([], 0, baseline=output)
+        stdout = self.scan([], 0, baseline=output, errors=[self.not_checked(output)])
         self.assertIn("\nExcluded by the baseline: 2\n", stdout)
         os.remove(self.path(output + ".sig"))
 
@@ -723,7 +727,8 @@ class BaselineCases:
         self.check_output_inside("root/base.fim", files=["base.fim", "base.fim.sig"])
         self.write("root/base.fim.sig", b"signature")
         self.deny_reading("root/base.fim.sig")
-        self.scan([], 0, baseline="root/base.fim")
+        errors = [self.not_checked("root/base.fim")]
+        self.scan([], 0, baseline="root/base.fim", errors=errors)
 
     def test_signature_replaces_directory(self):
         self.make_tree()
@@ -734,7 +739,8 @@ class BaselineCases:
         os.rmdir(self.path("root/base.fim.sig"))
         self.write("root/base.fim.sig", b"signature")
         changed = "[MOD]  base.fim.sig (type: directory -> regular)"
-        self.scan([changed], 1, baseline="root/base.fim")
+        errors = [self.not_checked("root/base.fim")]
+        self.scan([changed], 1, baseline="root/base.fim", errors=errors)
 
     def test_output_replaces_link(self):
         """The link is gone when init has finished, so it must not be in the baseline."""
@@ -954,7 +960,8 @@ class BaselineCases:
                 }
             ],
         )
-        self.rewrite_file("root/dir/file", b"other")
+        with open(self.path("root/dir/file"), "r+b") as file:  # "wb" would remove the streams
+            file.write(b"other")
         results[2] = "[MOD]  dir/file (content; stream added: payload.exe, 100 bytes)"
         self.scan(results, 1)
 
@@ -1062,7 +1069,7 @@ class BaselineCases:
         if WINDOWS:
             baseline.update(platform="linux", root="/srv")
             extra = {"mode": "0644", "uid": 0, "gid": 0}
-            remove = ("owner_sid", "win_attrs")
+            remove = ("owner_sid", "win_attrs", "streams")
         else:
             baseline.update(platform="windows", root="C:\\srv")
             extra = {"owner_sid": "S-1-5-18", "win_attrs": ["hidden"]}
@@ -1139,7 +1146,7 @@ class BaselineCases:
             "Baseline:    base.fim\n"
             f"ID:          {shown['id']}\n"
             f"Created:     {shown['created']}\n"
-            "Signature:   not checked\n"
+            "Signature:   none\n"
             f"FIM version: {shown['fim_version']}\n"
             f"Host:        {shown['host']}\n"
             f"Platform:    {PLATFORM}\n"

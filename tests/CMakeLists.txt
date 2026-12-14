@@ -1,4 +1,4 @@
-foreach(name args baseline checksum_file compare digest exclude hash_file output path similar status terminal)
+foreach(name args baseline checksum_file compare digest exclude hash_file output path signature similar status terminal)
   add_executable(test_${name} unit/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE fim_core)
   if(MSVC)
@@ -9,7 +9,7 @@ foreach(name args baseline checksum_file compare digest exclude hash_file output
 endforeach()
 
 # Every fuzz target also runs once on its corpus as an ordinary test, on every platform.
-foreach(name baseline checksums reports)
+foreach(name baseline checksums reports signature)
   file(GLOB corpus CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/${name}/*")
   add_executable(replay_${name} fuzz/fuzz_${name}.c fuzz/replay.c)
   target_link_libraries(replay_${name} PRIVATE fim_core)
@@ -35,7 +35,8 @@ find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(cli_tests "${CMAKE_CURRENT_SOURCE_DIR}/integration/test_cli.py")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${cli_tests}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/baseline_cases.py"
-  "${CMAKE_CURRENT_SOURCE_DIR}/integration/report_cases.py")
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/report_cases.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/signing_cases.py")
 
 # Register each case separately, so that CTest reports every skipped case by name.
 execute_process(

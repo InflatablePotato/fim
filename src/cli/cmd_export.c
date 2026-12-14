@@ -90,7 +90,8 @@ static void add_text(fim_buffer *b, const export_input *input) {
         return;
     }
     const fim_baseline *baseline = &input->baseline;
-    fim_text_baseline(b, input->path, baseline);
+    /* Not even looked for: spec section 5.1 names the commands that verify. */
+    fim_text_baseline(b, input->path, &(fim_signature_info){0}, baseline);
     fim_buffer_add(b, baseline->entry_count > 0 ? "\n" : "");
     for (size_t i = 0; i < baseline->entry_count; i++) {
         add_entry(b, &baseline->entries[i]);

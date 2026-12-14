@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "cli/baseline_file.h"
 #include "cli/output.h"
 #include "cli/terminal.h"
 #include "reporting/text.h"
@@ -31,11 +32,20 @@ int fim_open_report_file(const fim_args *args, const char *const *inputs, size_t
     if (args->report == NULL) {
         return FIM_EXIT_OK;
     }
-    for (size_t i = 0; i < input_count; i++) {
-        if (fim_is_same_file(args->report, inputs[i])) {
-            fim_print_message(args->report, "the report would replace a file that is being read");
-            return FIM_EXIT_USAGE;
+    bool is_input = args->pubkey != NULL && fim_is_same_file(args->report, args->pubkey);
+    for (size_t i = 0; !is_input && i < input_count; i++) {
+        char *signature = fim_signature_path(inputs[i]);
+        if (signature == NULL) {
+            fim_print_message(NULL, fim_status_message(FIM_ERR_NO_MEMORY));
+            return FIM_EXIT_IO;
         }
+        is_input =
+            fim_is_same_file(args->report, inputs[i]) || fim_is_same_file(args->report, signature);
+        free(signature);
+    }
+    if (is_input) {
+        fim_print_message(args->report, "the report would replace a file that is being read");
+        return FIM_EXIT_USAGE;
     }
     fim_status status = fim_output_open(args->report, args->force, true, file);
     if (status != FIM_OK) {

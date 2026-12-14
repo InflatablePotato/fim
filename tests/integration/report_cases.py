@@ -138,7 +138,7 @@ class ReportCases:
             return "base.fim", [], []
         baseline = self.load()
         for entry in baseline["files"]:
-            for name in ("owner_sid", "win_attrs"):
+            for name in ("owner_sid", "win_attrs", "streams"):
                 entry.pop(name, None)
             if WINDOWS:
                 entry.update({"mode": "0644", "uid": 0, "gid": 0})
@@ -231,7 +231,7 @@ class ReportCases:
         source = {name: baseline[name] for name in ("id", "created", "platform", "root")}
         source.update(
             file="base.fim",
-            signature="not_checked",
+            signature="none",
             algorithm="sha256",
             options=baseline["options"],
             no_digest={"error": 0, "cloud_placeholder": 0, "pseudo_filesystem": 0},
@@ -844,7 +844,7 @@ class ReportCases:
         if not MACOS:
             stdout = self.diff(
                 [],
-                0,
+                3 if WINDOWS else 0,  # only one of them has streams
                 old="base.fim",
                 new=baseline,
                 errors=[
@@ -852,7 +852,8 @@ class ReportCases:
                     "both have are compared"
                 ],
             )
-            self.assertIn("Result: NO DIFFERENCES (exit 0)", stdout)
+            if not WINDOWS:
+                self.assertIn("Result: NO DIFFERENCES (exit 0)", stdout)
 
     def make_windows_baseline(self):
         """Makes a baseline on any platform look like one from Windows, without streams."""
@@ -989,6 +990,7 @@ class ReportCases:
 
         text = self.export_bytes("base.fim").decode("utf-8")
         _, info, _ = self.run_fim("info", "base.fim")
+        info = info.replace("Signature:   none", "Signature:   not checked")  # not looked for
         self.assertTrue(text.startswith(info + "\n"), text)
         self.assertEqual(
             text[len(info) + 1 :].splitlines(),
@@ -1247,7 +1249,7 @@ class ReportCases:
         }
         expected.update(
             file="base.fim",
-            signature="not_checked",
+            signature="none",
             no_digest={"error": 0, "cloud_placeholder": 0, "pseudo_filesystem": 0},
         )
         self.assertEqual(document["baseline"], expected)
