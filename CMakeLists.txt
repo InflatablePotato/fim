@@ -1,13 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.21)
-project(fim VERSION 0.5.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
+project(fim VERSION 0.9.0 DESCRIPTION "File Integrity Monitor" LANGUAGES C)
 
 option(FIM_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (on MSVC only the first)" OFF)
+option(FIM_STATIC "Build one self-contained program, for releases" OFF)
 option(FIM_FUZZ "Build the fuzz targets with libFuzzer (needs Clang)" OFF)
 include(CTest)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+
+# Before anything is compiled or searched for. macOS has no static system library, so there only
+# OpenSSL is static.
+if(FIM_STATIC)
+  set(OPENSSL_USE_STATIC_LIBS TRUE)
+  if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(OPENSSL_MSVC_STATIC_RT TRUE)
+    add_compile_options(/guard:cf)
+    add_link_options(/guard:cf)
+  else()
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    # The second keeps the path of the build directory out of the program.
+    add_compile_options(-fstack-protector-strong "-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
+    if(APPLE)
+      add_link_options(-Wl,-S,-x)
+    else()
+      add_link_options(-static-pie -s -Wl,-z,relro,-z,now)
+    endif()
+  endif()
+endif()
 
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 
@@ -99,6 +122,7 @@ add_library(fim_core STATIC
   src/core/walk.c
   src/crypto/base64.c
   src/crypto/digest.c
+  src/crypto/init.c
   src/crypto/random.c
   src/crypto/sign.c
   src/reporting/buffer.c
@@ -119,6 +143,12 @@ target_link_libraries(fim_core PUBLIC fim_options PRIVATE OpenSSL::Crypto utf8pr
 
 add_executable(fim src/main.c)
 target_link_libraries(fim PRIVATE fim_core)
+if(FIM_STATIC AND APPLE)
+  # The linker signs only the part for Apple silicon. This signature names nobody and needs no
+  # certificate, but macOS can then detect damage in both parts.
+  add_custom_command(TARGET fim POST_BUILD
+    COMMAND codesign --force --sign - $<TARGET_FILE:fim> VERBATIM)
+endif()
 
 if(BUILD_TESTING)
   add_subdirectory(tests)

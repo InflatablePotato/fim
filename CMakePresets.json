@@ -26,6 +26,12 @@
       }
     },
     {
+      "name": "release-static",
+      "displayName": "Self-contained release (see docs/releasing.md)",
+      "inherits": "release",
+      "cacheVariables": { "FIM_STATIC": "ON" }
+    },
+    {
       "name": "fuzz",
       "displayName": "Fuzz targets with libFuzzer, ASan and UBSan (needs Clang)",
       "inherits": "base",
@@ -40,10 +46,12 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
     { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "release-static", "configurePreset": "release-static", "configuration": "Release" },
     { "name": "fuzz", "configurePreset": "fuzz", "targets": ["fuzz_baseline", "fuzz_checksums", "fuzz_reports", "fuzz_signature"] }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "release", "configuration": "Release" }
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "release-static", "configurePreset": "release-static", "configuration": "Release" }
   ]
 }

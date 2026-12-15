@@ -1,4 +1,5 @@
-"""Tests of keygen, sign, check-sig and of signature checks in scan, diff and info. CliTest in
+# SPDX-License-Identifier: Apache-2.0
+"""Tests of keygen, sign, check-sig and of signature checks in the other commands. CliTest in
 test_cli.py inherits them, with its helpers and those of baseline_cases.py."""
 
 import base64
@@ -21,7 +22,7 @@ from baseline_cases import LINUX, WINDOWS
 PASSPHRASE = "correct horse é"
 NO_SIGNATURE = "there is no signature, and --pubkey requires one"
 CHANGED = (
-    "invalid signature: the baseline or its signature is not what was signed with this key"
+    "invalid signature: the file or its signature is not what was signed with this key"
 )
 
 # Runs fim on a terminal of its own and reports what happened as JSON. The terminal would be taken
@@ -354,7 +355,7 @@ class SigningCases:
             },
         )
         code, stdout, stderr = self.run_fim("check-sig", "base.fim", "--pubkey", "signing.pub")
-        expected = f"Baseline:    base.fim\nSignature:   valid\nKey:         {fingerprint}\n"
+        expected = f"File:        base.fim\nSignature:   valid\nKey:         {fingerprint}\n"
         self.assertEqual((code, stdout, stderr), (0, expected, ""))
 
         code, stdout, stderr = self.run_fim("sign", "base.fim", "--key", "signing.key")
@@ -608,6 +609,147 @@ class SigningCases:
         # The signature comes first.
         self.rewrite_file("base.fim", self.read("base.fim") + b" ")
         self.assertEqual(self.run_fim("info", "base.fim", *key, *expected)[0], 5)
+
+    # Checksum files
+
+    def make_checksums(self):
+        """Makes two files, a key and a signed checksum file. Returns the key's fingerprint."""
+        lines = [f"{self.write(name, name.encode())}  {name}\n" for name in ("one", "two")]
+        self.write("SUMS", "".join(lines).encode())
+        fingerprint = self.keygen()
+        self.sign("SUMS")
+        return fingerprint
+
+    VERIFY = ["verify", "--checksum-file", "SUMS"]
+    KEY = ["--pubkey", "signing.pub"]
+
+    def check_sums_refused(self, code, message, *args, subject="SUMS"):
+        """No file may be mentioned, so nothing in the checksum file was used."""
+        for options in ([], ["-f", "json"], ["--quiet"], ["--ignore-missing"]):
+            result = self.run_fim(*self.VERIFY, *(args or self.KEY), *options)
+            self.assertEqual(result, (code, "", f"fim: {subject}: {message}\n"))
+
+    def test_signed_checksums(self):
+        fingerprint = self.make_checksums()
+        os.remove(self.path("SUMS.sig"))
+        digests = [line.split()[0].decode() for line in self.read("SUMS").splitlines()]
+        self.assertEqual(
+            self.sign("SUMS"),
+            f"Checksums:   SUMS\n  sha256:{digests[0]}  one\n  sha256:{digests[1]}  two\n"
+            f"Key:         {fingerprint}\nSignature:   SUMS.sig\n",
+        )
+        code, stdout, stderr = self.run_fim("check-sig", "SUMS", *self.KEY)
+        expected = f"File:        SUMS\nSignature:   valid\nKey:         {fingerprint}\n"
+        self.assertEqual((code, stdout, stderr), (0, expected, ""))
+
+        code, stdout, stderr = self.run_fim(*self.VERIFY, *self.KEY)
+        self.assertEqual((code, stderr), (0, ""))
+        valid = f"Signature:   valid (key {fingerprint[7:15]})\n\n"
+        self.assertTrue(stdout.startswith(valid + "one: Verified\ntwo: Verified\n"), stdout)
+        code, stdout, _ = self.run_fim(*self.VERIFY, *self.KEY, "--quiet")
+        self.assertEqual((code, stdout), (0, "Result: ALL VERIFIED (exit 0)\n"))
+
+        # A valid signature does not hide a file that differs or is missing.
+        self.rewrite_file("one", b"changed")
+        self.assertEqual(self.run_fim(*self.VERIFY, *self.KEY)[0], 1)
+        os.remove(self.path("one"))
+        self.assertEqual(self.run_fim(*self.VERIFY, *self.KEY)[0], 3)
+        self.assertEqual(self.run_fim(*self.VERIFY, *self.KEY, "--ignore-missing")[0], 0)
+
+    def test_checksums_without_pubkey(self):
+        self.make_checksums()
+        code, stdout, stderr = self.run_fim(*self.VERIFY)
+        warning = "fim: SUMS.sig: warning: the signature was not checked (use --pubkey)\n"
+        self.assertEqual((code, stderr), (0, warning))
+        self.assertNotIn("Signature:", stdout)
+        os.remove(self.path("SUMS.sig"))
+        self.assertEqual(self.run_fim(*self.VERIFY)[::2], (0, ""))
+
+    def test_tampered_checksums(self):
+        self.make_checksums()
+        original = self.read("SUMS")
+        signature = self.read("SUMS.sig")
+        # Exit 5 also for what the parser would refuse, so it was verified before it was parsed.
+        for data in (original[:-1], original + b"junk\n", b"junk\n", b"", b"{}"):
+            with self.subTest(data=data[-8:]):
+                self.rewrite_file("SUMS", data)
+                self.check_sums_refused(5, CHANGED)
+        self.rewrite_file("SUMS", original)
+
+        self.keygen("other.key")
+        other = self.run_fim(*self.VERIFY, "--pubkey", "other.pub")
+        self.assertEqual((other[0], other[1]), (5, ""))
+        self.assertIn("SUMS.sig: signed with another key", other[2])
+        self.rewrite_file("SUMS.sig", signature[:-5])
+        code, stdout, stderr = self.run_fim(*self.VERIFY, *self.KEY)
+        self.assertEqual((code, stdout), (5, ""))
+        self.assertIn("SUMS.sig: invalid signature", stderr)
+        os.remove(self.path("SUMS.sig"))
+        self.check_sums_refused(5, NO_SIGNATURE, subject="SUMS.sig")
+
+        # Neither kind can stand for the other.
+        self.make_tree()
+        self.init()
+        self.sign()
+        shutil.copyfile(self.path("base.fim.sig"), self.path("SUMS.sig"))
+        self.check_sums_refused(5, CHANGED)
+
+    @unittest.skipUnless(LINUX, "makes signatures that fim refuses to make, with openssl")
+    def test_strict_checksums(self):
+        """The holder of the key signed the file, but a line in it is not allowed."""
+        fingerprint = self.make_checksums()
+        good = self.read("SUMS")
+        digest = good[:64]
+        rule = (
+            "line 3 is not allowed in a signed checksum file (it needs a known algorithm, a "
+            "digest and a file name without a path)"
+        )
+        self.mkdir("dir")
+        self.write("dir/file", b"one")
+        bad = [digest + b"  " + name for name in (b"dir/file", b"..", b"../one", b"C:one", b"a\0b")]
+        bad += [digest[:-1] + b"  one", b"MD5 (one) = " + b"0" * 32, b"", b"# comment"]
+        bad += [digest + b"  " + os.fsencode(self.path("one")), b"\\" + digest + b"  a\\\\b"]
+        for line in bad:
+            with self.subTest(line=line):
+                self.rewrite_file("SUMS", good + line + b"\n")
+                os.remove(self.path("SUMS.sig"))
+                code, stdout, stderr = self.run_fim("sign", "SUMS", "--key", "signing.key")
+                self.assertEqual((code, stdout, stderr), (4, "", f"fim: SUMS: {rule}\n"))
+                self.assertFalse(os.path.exists(self.path("SUMS.sig")))
+
+                sign = ["pkeyutl", "-sign", "-rawin", "-inkey", "signing.key", "-in", "SUMS"]
+                document = {
+                    "format": "fim-signature",
+                    "version": 1,
+                    "algorithm": "ed25519",
+                    "key_fingerprint": fingerprint,
+                    "signature": base64.b64encode(self.openssl(*sign)).decode(),
+                }
+                self.write("SUMS.sig", json.dumps(document).encode())
+                self.assertEqual(self.run_fim("check-sig", "SUMS", *self.KEY)[0], 0)
+                self.check_sums_refused(4, rule)
+
+    def test_sign_empty_checksums(self):
+        self.keygen()
+        self.write("SUMS", b"")
+        result = self.run_fim("sign", "SUMS", "--key", "signing.key")
+        self.assertEqual(result, (4, "", "fim: SUMS: contains no checksums\n"))
+
+    # The configuration of OpenSSL
+
+    def test_openssl_configuration_is_ignored(self):
+        """This one leaves OpenSSL without any algorithm. Others can load a library."""
+        self.write(
+            "openssl.cnf",
+            b"openssl_conf = init\n[init]\nproviders = list\n[list]\nnull = empty\n"
+            b"[empty]\nactivate = 1\n",
+        )
+        digest = self.write("file", b"content")
+        env = dict(os.environ, OPENSSL_CONF=self.path("openssl.cnf"), OPENSSL_MODULES=self.dir)
+        code, stdout, stderr = self.run_fim("hash", "file", env=env)
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn(f"sha256:{digest}", stdout)
+        self.assertEqual(self.run_fim("keygen", "--out", "a.key", "--no-passphrase", env=env)[0], 0)
 
     # Other programs
 

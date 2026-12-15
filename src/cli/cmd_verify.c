@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ static const struct {
 typedef struct {
     const fim_args *args;
     fim_open_options open;
+    fim_hasher *hasher;
     uint64_t counts[RESULT_COUNT];
     uint64_t ignored;
     int exit_code;
@@ -62,7 +64,7 @@ static fim_status check_type(const fim_node *node) {
     }
 }
 
-static fim_status hash_path(const char *path, const fim_open_options *options,
+static fim_status hash_path(fim_hasher *hasher, const char *path, const fim_open_options *options,
                             fim_algorithm algorithm, char digest[FIM_DIGEST_TEXT_SIZE]) {
     fim_node node;
     fim_status status = fim_fs_open_at(NULL, path, options, &node);
@@ -75,7 +77,8 @@ static fim_status hash_path(const char *path, const fim_open_options *options,
     }
     status = check_type(&node);
     if (status == FIM_OK) {
-        status = fim_hash_with_retry(NULL, path, options, retried, &node, algorithm, digest);
+        status =
+            fim_hash_with_retry(hasher, NULL, path, options, retried, &node, algorithm, digest);
     }
     (void)fim_fs_close(&node); /* only read from, so nothing can be lost */
     return status;
@@ -98,7 +101,8 @@ static fim_status check_file(const verify_run *run, outcome *o) {
         o->result = INVALID;
         return FIM_OK;
     }
-    fim_status status = hash_path(expected->name, &run->open, expected->algorithm, o->actual);
+    fim_status status =
+        hash_path(run->hasher, expected->name, &run->open, expected->algorithm, o->actual);
     switch (status) {
     case FIM_OK:
         o->result = strcmp(o->actual, expected->digest) == 0 ? VERIFIED : MISMATCH;
@@ -246,7 +250,10 @@ static int verify_all(const fim_args *args, const fim_checksums *checksums) {
                       .open = {.follow_symlinks = args->follow_symlinks,
                                .include_offline = args->include_offline}};
     bool json = args->format == FIM_FORMAT_JSON;
-    fim_status status = json ? start_json(&run) : FIM_OK;
+    fim_status status = fim_hasher_new(&run.hasher);
+    if (status == FIM_OK && json) {
+        status = start_json(&run);
+    }
     for (size_t i = 0; status == FIM_OK && i < checksums->count; i++) {
         status = verify_one(&run, &checksums->items[i]);
     }
@@ -259,12 +266,47 @@ static int verify_all(const fim_args *args, const fim_checksums *checksums) {
     } else if (json) {
         yyjson_mut_doc_free(run.json.doc);
     }
+    fim_hasher_free(run.hasher);
     if (status != FIM_OK) {
         fim_print_message(status == FIM_ERR_IO ? "standard output" : NULL,
                           fim_status_message(status));
         return fim_exit_code_worst(run.exit_code, fim_status_exit_code(status));
     }
     return run.exit_code;
+}
+
+/* A signed file must follow stricter rules. On success the caller calls fim_checksums_free. */
+static int parse_checksums(const fim_args *args, const fim_baseline_file *file,
+                           fim_checksums *checksums) {
+    const fim_algorithm *algorithm = args->algorithm_given ? &args->algorithm : NULL;
+    if (args->pubkey != NULL) {
+        return fim_parse_signed_checksums(file, algorithm, checksums);
+    }
+    fim_status status = fim_checksums_parse(file->data, file->size, algorithm, checksums);
+    if (status != FIM_OK) {
+        fim_print_message(file->path, fim_status_message(status));
+        return fim_status_exit_code(status);
+    }
+    if (checksums->count == 0) {
+        fim_print_message(file->path, "contains no checksums");
+        fim_checksums_free(checksums);
+        return FIM_EXIT_BASELINE;
+    }
+    return FIM_EXIT_OK;
+}
+
+static int print_signature(const fim_args *args, const fim_signature_info *signature) {
+    if (args->pubkey == NULL || args->quiet || args->format == FIM_FORMAT_JSON) {
+        return FIM_EXIT_OK;
+    }
+    fim_buffer text = {0};
+    fim_text_signature(&text, signature);
+    fim_buffer_add(&text, "\n");
+    fim_status status = fim_buffer_print(&text);
+    if (status != FIM_OK) {
+        fim_print_message("standard output", fim_status_message(status));
+    }
+    return fim_status_exit_code(status);
 }
 
 int fim_run_verify(const fim_args *args) {
@@ -282,27 +324,27 @@ int fim_run_verify(const fim_args *args) {
         return exit_code;
     }
 
-    char *data;
-    size_t size;
-    fim_status status = fim_read_file(args->checksum_file, &data, &size);
-    if (status != FIM_OK) {
-        fim_print_message(args->checksum_file, fim_status_message(status));
-        return status == FIM_ERR_NO_MEMORY ? FIM_EXIT_IO : FIM_EXIT_BASELINE;
+    /* Verifies the signature first, and then parses the same bytes. */
+    fim_key *key;
+    int exit_code = fim_load_public_key(args->pubkey, &key);
+    if (exit_code != FIM_EXIT_OK) {
+        return exit_code;
+    }
+    fim_baseline_file file;
+    exit_code = fim_read_baseline(args->checksum_file, key, &file);
+    fim_key_free(key);
+    if (exit_code != FIM_EXIT_OK) {
+        return exit_code;
     }
     fim_checksums checksums;
-    status = fim_checksums_parse(data, size, args->algorithm_given ? &args->algorithm : NULL,
-                                 &checksums);
-    free(data);
-    if (status != FIM_OK) {
-        fim_print_message(args->checksum_file, fim_status_message(status));
-        return fim_status_exit_code(status);
+    exit_code = parse_checksums(args, &file, &checksums);
+    if (exit_code == FIM_EXIT_OK) {
+        exit_code = print_signature(args, &file.signature);
+        if (exit_code == FIM_EXIT_OK) {
+            exit_code = verify_all(args, &checksums);
+        }
+        fim_checksums_free(&checksums);
     }
-    int exit_code = FIM_EXIT_BASELINE;
-    if (checksums.count == 0) {
-        fim_print_message(args->checksum_file, "contains no checksums");
-    } else {
-        exit_code = verify_all(args, &checksums);
-    }
-    fim_checksums_free(&checksums);
+    fim_baseline_file_free(&file);
     return exit_code;
 }

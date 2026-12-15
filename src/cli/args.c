@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "cli/args.h"
 
 #include <stdlib.h>
@@ -81,7 +82,8 @@ static const option options[] = {
     {OPTION_QUIET, "-q", "--quiet", false, FOR_INIT | FOR_SCAN | FOR_VERIFY | FOR_DIFF},
     {OPTION_VERBOSE, "-v", "--verbose", false, FOR_SCAN | FOR_DIFF},
     {OPTION_NO_COLOR, NULL, "--no-color", false, FOR_ALL},
-    {OPTION_PUBKEY, NULL, "--pubkey", true, FOR_SCAN | FOR_DIFF | FOR_INFO | FOR_CHECK_SIG},
+    {OPTION_PUBKEY, NULL, "--pubkey", true,
+     FOR_SCAN | FOR_DIFF | FOR_INFO | FOR_CHECK_SIG | FOR_VERIFY},
     {OPTION_KEY, NULL, "--key", true, FOR_SIGN},
     {OPTION_OUT, NULL, "--out", true, FOR_KEYGEN},
     {OPTION_PASSPHRASE_FILE, NULL, "--passphrase-file", true, FOR_KEYGEN | FOR_SIGN},
@@ -371,6 +373,9 @@ static fim_status check_verify(const fim_args *args, fim_args_error *error) {
     if (args->ignore_missing) {
         return usage_error(error, "--ignore-missing needs --checksum-file", NULL);
     }
+    if (args->pubkey != NULL) { /* nothing that could have a signature */
+        return usage_error(error, "--pubkey needs --checksum-file", NULL);
+    }
     return FIM_OK;
 }
 
@@ -402,9 +407,11 @@ static fim_status check_arguments(fim_args *args, fim_args_error *error) {
         missing = "no directory given";
         break;
     case FIM_COMMAND_INFO:
+        missing = "no baseline given";
+        break;
     case FIM_COMMAND_SIGN:
     case FIM_COMMAND_CHECK_SIG:
-        missing = "no baseline given";
+        missing = "no baseline or checksum file given";
         break;
     case FIM_COMMAND_EXPORT:
         missing = "no baseline or report given";

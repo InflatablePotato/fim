@@ -1,0 +1,300 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.Dd December 14, 2026
+.Dt FIM 1
+.Os
+.Sh NAME
+.Nm fim
+.Nd record the state of files and report what has changed
+.Sh SYNOPSIS
+.Nm
+.Cm hash
+.Op Ar options
+.Op Fl -
+.Ar path ...
+.Nm
+.Cm init
+.Op Ar options
+.Fl o Ar baseline
+.Op Fl -
+.Ar directory
+.Nm
+.Cm scan
+.Op Ar options
+.Fl b Ar baseline
+.Nm
+.Cm verify
+.Op Ar options
+.Fl -hash Ar digest
+.Op Fl -
+.Ar file
+.Nm
+.Cm verify
+.Op Ar options
+.Fl -checksum-file Ar file
+.Nm
+.Cm diff
+.Op Ar options
+.Op Fl -
+.Ar old new
+.Nm
+.Cm info
+.Op Ar options
+.Ar baseline
+.Nm
+.Cm export
+.Op Ar options
+.Ar baseline | report
+.Nm
+.Cm keygen
+.Op Ar options
+.Fl -out Ar file
+.Nm
+.Cm sign
+.Op Ar options
+.Fl -key Ar file
+.Ar baseline | checksum-file
+.Nm
+.Cm check-sig
+.Fl -pubkey Ar file
+.Ar baseline | checksum-file
+.Nm
+.Cm algorithms
+.Nm
+.Fl -version
+.Nm
+.Fl -help
+.Sh DESCRIPTION
+.Nm
+hashes files, records a directory in a baseline, and later reports every difference from it.
+It runs only when it is called, and never changes the files that it reads.
+.Pp
+The commands are:
+.Bl -tag -width check-sig
+.It Cm hash
+Print the digests of files and of everything in directories.
+.It Cm init
+Record a directory in a baseline.
+.It Cm scan
+Compare a directory with its baseline.
+The baseline determines which files are compared, and how.
+.It Cm verify
+Compare the content of files with a digest or with a list such as
+.Pa SHA256SUMS .
+.It Cm diff
+Compare two baselines without looking at the files.
+.It Cm info
+Show what a baseline contains.
+.It Cm export
+Check a baseline or a report completely, and write it as text, JSON or CSV.
+.It Cm keygen
+Create a key pair for signatures.
+The public key is written next to the private one.
+.It Cm sign
+Write the signature of a baseline or checksum file to a file with
+.Pa .sig
+added to its name.
+.It Cm check-sig
+Verify a signature on its own.
+.It Cm algorithms
+List the hash algorithms.
+.El
+.Ss Options that select files
+.Bl -tag -width Ds
+.It Fl a , -algorithm Ar name
+The hash algorithm:
+.Cm sha256
+(default),
+.Cm sha512
+or
+.Cm sha3-256 .
+For
+.Cm scan ,
+fail unless the baseline uses it.
+For
+.Cm verify ,
+the algorithm of a list that does not name it.
+.It Fl e , -exclude Ar pattern
+Leave out matching paths
+.Pq Cm hash , init , scan .
+Can be repeated.
+Patterns work as in
+.Pa .gitignore ,
+without
+.Ql \&! .
+If a pattern given to
+.Cm scan
+matches anything, the scan is incomplete and exits 3.
+.It Fl -exclude-icase
+Ignore the case of ASCII letters in patterns.
+.It Fl -follow-symlinks
+Follow symbolic links
+.Pq Cm hash , init , verify .
+.It Fl -cross-mounts
+Enter directories on other filesystems
+.Pq Cm hash , init .
+.It Fl -max-depth Ar n
+Enter directories only to this depth
+.Pq Cm hash , init .
+1 is only what the directory itself contains.
+.It Fl -include-offline
+Read files that are only in cloud storage, which downloads them
+.Pq Cm hash , init , verify ; No Windows .
+.It Fl b , -baseline Ar file
+The baseline to compare with
+.Pq Cm scan ; No required .
+.It Fl -target Ar directory
+Scan this directory instead of the one in the baseline
+.Pq Cm scan .
+.It Fl -hash Ar digest
+The expected digest, such as
+.Li sha256: Ns Ar hex
+.Pq Cm verify .
+.It Fl -checksum-file Ar file
+A list of digests and names, relative to the current directory
+.Pq Cm verify .
+.It Fl -ignore-missing
+Leave out listed files that do not exist
+.Pq Cm verify .
+.El
+.Ss Options for signatures
+.Bl -tag -width Ds
+.It Fl -pubkey Ar file
+Require a valid signature by this key
+.Pq Cm scan , diff , info , check-sig , No and Cm verify Fl -checksum-file .
+Without this option, signatures are not checked.
+.It Fl -expect-id Ar id
+Accept only the baseline with this ID
+.Pq Cm scan , info .
+.It Fl -not-before Ar date
+Accept no older baseline
+.Pq Cm scan , info .
+.Ar date
+is
+.Li YYYY-MM-DD
+or
+.Li YYYY-MM-DDTHH:MM:SSZ ,
+in UTC.
+.It Fl -out Ar file
+Where to write the private key
+.Pq Cm keygen ; No required .
+.It Fl -key Ar file
+The private key
+.Pq Cm sign ; No required .
+.It Fl -passphrase-file Ar file , Fl -passphrase-env Ar name
+Read the passphrase from a file or from the environment variable
+.Ar name ,
+instead of from the terminal
+.Pq Cm keygen , sign .
+.It Fl -no-passphrase
+Do not encrypt the private key
+.Pq Cm keygen .
+.El
+.Ss Options for output
+.Bl -tag -width Ds
+.It Fl o , -output Ar file
+Where to write the result
+.Pq Cm init , No required ; Cm export .
+.It Fl f , -format Ar name
+.Cm text
+(default) or
+.Cm json ;
+.Cm export
+also has
+.Cm csv .
+.It Fl -report Ar file
+Also write the differences to a JSON file that only you can read
+.Pq Cm scan , diff .
+.It Fl -force
+Replace an existing output file, report or signature.
+.Cm keygen
+never replaces a file.
+.It Fl q , -quiet
+Show only results and what is needed to judge them
+.Pq Cm init , scan , verify , diff .
+.It Fl v , -verbose
+Also list what has not changed
+.Pq Cm scan , diff .
+.It Fl -no-color
+Use no colours.
+.El
+.Ss Results of scan and diff
+.Bl -tag -width "[META]" -compact
+.It Li [MOD]
+Content, type or the text of a link is different.
+.It Li [META]
+Only metadata is different.
+.It Li [NEW]
+Not in the baseline, or readable now for the first time.
+.It Li [DEL]
+In the baseline, and certainly gone.
+.It Li [REN?]
+Probably renamed.
+.It Li [CHG]
+Changed while it was being hashed.
+.It Li [ERR]
+Cannot be read now.
+.It Li [SKIP]
+Not compared.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width NO_COLOR
+.It Ev NO_COLOR
+If this is set and not empty,
+.Nm
+uses no colours.
+.El
+.Pp
+.Nm
+ignores the configuration file of OpenSSL and the variables that name one.
+.Sh EXIT STATUS
+If several apply, the highest number is used.
+.Pp
+.Bl -tag -width Ds -compact
+.It 0
+Success, and no differences.
+.It 1
+Differences were found, or a file does not match its digest.
+.It 2
+Invalid arguments, or the output file exists.
+.It 3
+Something could not be read or was not compared.
+There can be differences as well.
+.It 4
+The baseline, report or checksum file is not valid, or is not the one that was expected.
+.It 5
+The signature is missing or not valid, or the passphrase is wrong.
+.El
+.Sh EXAMPLES
+Record
+.Pa /etc ,
+and later look for changes:
+.Bd -literal -offset indent
+$ fim init /etc --output etc.fim --exclude '*.log'
+$ fim scan --baseline etc.fim
+.Ed
+.Pp
+Sign the baseline, and accept it only with that signature:
+.Bd -literal -offset indent
+$ fim keygen --out signing.key
+$ fim sign etc.fim --key signing.key
+$ fim scan --baseline etc.fim --pubkey signing.pub
+.Ed
+.Pp
+Check a download:
+.Bd -literal -offset indent
+$ fim verify --checksum-file SHA256SUMS --ignore-missing
+.Ed
+.Sh SEE ALSO
+.Xr openssl 1 ,
+.Xr sha256sum 1
+.Pp
+.Lk https://github.com/InflatablePotato/fim "The full documentation"
+.Sh CAVEATS
+.Nm
+cannot protect itself on a system that an attacker controls completely.
+Anyone who can change a baseline can hide changes, unless its signature is verified with
+.Fl -pubkey .
+.Pp
+On Windows, no other program can write to, rename or delete a file while
+.Nm
+is hashing it.

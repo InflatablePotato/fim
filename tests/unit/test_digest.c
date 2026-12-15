@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Known-answer tests using the FIPS 180 and FIPS 202 example messages published by NIST. */
 #include "crypto/digest.h"
 #include "test.h"

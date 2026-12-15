@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Every combination of what a baseline says and what a scan finds, spec section 7.3. The objects
  * are made up, so that this also covers on every platform what only one of them can have on disk.

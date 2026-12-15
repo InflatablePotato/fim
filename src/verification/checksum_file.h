@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_VERIFICATION_CHECKSUM_FILE_H
 #define FIM_VERIFICATION_CHECKSUM_FILE_H
 
@@ -37,6 +38,17 @@ typedef struct {
 fim_status fim_checksums_parse(const char *data, size_t size, const fim_algorithm *algorithm,
                                fim_checksums *checksums);
 void fim_checksums_free(fim_checksums *checksums);
+
+/*
+ * The strict form, for a file that is signed. Every line must be valid and have a bare file name,
+ * which is the same file on every system: not "." or "..", and without '/', '\\', ':' or NUL. Empty
+ * lines, comments and escapes are not allowed.
+ *
+ * Returns FIM_ERR_BASELINE if a line breaks a rule, with its number in *bad_line, or if there are
+ * no lines, with 0. *checksums is then empty.
+ */
+fim_status fim_checksums_parse_signed(const char *data, size_t size, const fim_algorithm *algorithm,
+                                      fim_checksums *checksums, uint64_t *bad_line);
 
 /*
  * Parses "<algorithm>:<hex>" with digits in either case, and writes it as FIM writes digests.

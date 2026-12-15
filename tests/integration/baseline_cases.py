@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests of init, scan and info. CliTest in test_cli.py inherits them, with its helpers."""
 
 import base64
@@ -583,13 +584,10 @@ class BaselineCases:
         self.addCleanup(process.kill)
         return process
 
-    def start_long_init(self, *args, **options):
+    def start_long_init(self, *args, size=2_000_000_000, **options):
         """Starts an init that takes a while, and returns once it has begun to hash."""
         self.make_tree()
-        self.write("root/big", b"")
-        if WINDOWS:
-            self.run_tool("fsutil", "sparse", "setflag", self.path("root/big"))
-        os.truncate(self.path("root/big"), 2_000_000_000)
+        self.make_sparse("root/big", size)
         process = self.start_fim("init", "root", "-o", "base.fim", *args, **options)
         for line in process.stdout:
             if line.startswith("Options:"):
@@ -607,11 +605,66 @@ class BaselineCases:
         self.assertEqual(self.files_here(), ["base.fim", "root"])
 
     def check_interrupted(self, number, **options):
-        process = self.start_long_init(**options)
+        # Windows can deliver the event seconds late. This file takes much longer than that, so init
+        # can finish only if the event is lost, which is an error.
+        process = self.start_long_init(size=40_000_000_000, **options)
         process.send_signal(number)
         stdout, stderr = process.communicate(timeout=60)
         self.assertEqual((process.returncode, stdout, stderr), (3, "", "fim: interrupted\n"))
         self.assertEqual(self.files_here(), ["root"])
+
+    def interrupt_init_after(self, delay, *args):
+        """Starts init, sends Ctrl-C (Ctrl-Break on Windows) delay seconds after it has begun, and
+        returns its exit code and standard error."""
+        options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {}
+        process = self.start_fim("init", "root", "-o", "base.fim", *args, **options)
+        process.stdout.readline()  # "Creating baseline...": from here on, Ctrl-C is caught
+        time.sleep(delay)
+        try:
+            process.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGINT)
+        except OSError:
+            pass  # it has ended already
+        _, stderr = process.communicate(timeout=120)
+        return process.returncode, stderr
+
+    def check_interrupt_at_any_moment(self, *args):
+        """Whenever Ctrl-C comes, the target is a complete baseline, or what it was before: never a
+        part of one, and no temporary file remains. Timing decides only which of the two."""
+        files = 2000
+        self.mkdir("root")
+        for number in range(files):
+            self.write(f"root/{number:04}", b"x" * (number % 97))
+        start = time.monotonic()
+        self.init()
+        duration = time.monotonic() - start
+        if not args:
+            os.remove(self.path("base.fim"))
+        for step in range(12):  # from the start to beyond the end
+            with self.subTest(step=step):
+                before = None
+                if args:
+                    with open(self.path("base.fim"), "rb") as file:
+                        before = file.read()
+                code, stderr = self.interrupt_init_after(duration * step / 10, *args)
+                if code == 0:
+                    self.assertEqual(stderr, "")
+                    info = self.run_json("info", "base.fim", code=None)["baseline"]
+                    self.assertTrue(info["scan_complete"])
+                    self.assertEqual(info["counts"]["types"]["regular"], files)
+                    if not args:
+                        os.remove(self.path("base.fim"))
+                else:
+                    self.assertEqual((code, stderr), (3, "fim: interrupted\n"))
+                    if args:
+                        with open(self.path("base.fim"), "rb") as file:
+                            self.assertEqual(file.read(), before)
+                self.assertEqual(self.files_here(), ["base.fim", "root"] if args else ["root"])
+
+    def test_interrupt_at_any_moment(self):
+        self.check_interrupt_at_any_moment()
+
+    def test_interrupted_replacement(self):
+        self.check_interrupt_at_any_moment("--force")
 
     def test_interrupted_init(self):
         if WINDOWS:

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "test.h"
 #include "verification/checksum_file.h"
 
@@ -107,6 +108,68 @@ static void test_lines(void) {
     fim_checksums_free(&checksums);
 }
 
+/* line is that of the first invalid line. 0 means that there are no lines. */
+static void refuse_signed(const char *text, size_t size, const fim_algorithm *algorithm,
+                          uint64_t line) {
+    fim_checksums checksums;
+    uint64_t bad_line = 99;
+    CHECK(fim_checksums_parse_signed(text, size, algorithm, &checksums, &bad_line) ==
+          FIM_ERR_BASELINE);
+    CHECK(bad_line == line);
+    CHECK(checksums.count == 0 && checksums.items == NULL);
+}
+
+static void test_signed(void) {
+    static const char good[] =
+        H64 "  fim-0.9.0.zip\n" H128 " *a b\r\nSHA3-256 (..c) = " H64 "\n" H64 "  #d";
+    fim_checksums checksums;
+    uint64_t line = 99;
+    CHECK(fim_checksums_parse_signed(good, sizeof good - 1, NULL, &checksums, &line) == FIM_OK);
+    CHECK(checksums.count == 4 && checksums.valid_count == 4 && line == 0);
+    if (checksums.count == 4) {
+        CHECK_STR(checksums.items[0].name, "fim-0.9.0.zip");
+        CHECK_STR(checksums.items[2].name, "..c");
+        CHECK_STR(checksums.items[2].digest, "sha3-256:" H64);
+        CHECK(checksums.items[3].line == 4);
+    }
+    fim_checksums_free(&checksums);
+
+    /* Each is the second line, after a valid one, so that what was parsed must be discarded. */
+    static const char *const bad[] = {
+        "",                         /* empty, with a line after it */
+        "# comment",                /* also starts like a name */
+        "junk",                     /* no checksum */
+        H64,                        /* no name */
+        H16 "  file",               /* wrong length */
+        H128 H128 "  file",         /* longer than any algorithm */
+        "MD5 (file) = " H16 H16,    /* unknown algorithm */
+        "SHA512 (file) = " H64,     /* wrong length for the named algorithm */
+        H64 "  .",                  /* the directory itself */
+        H64 "  ..",                 /* its parent */
+        H64 "  ../file",            /* leaves the directory */
+        H64 "  /etc/passwd",        /* absolute */
+        H64 "  dir/file",           /* below */
+        H64 "  .\\file",            /* the same on Windows */
+        H64 "  C:file",             /* another directory on Windows */
+        H64 "  file:stream",        /* not the main content on Windows */
+        "\\" H64 "  a\\nb",         /* escapes */
+        "\\" H64 "  file",          /* an escape that changes nothing */
+        "SHA256 (dir/file) = " H64, /* tagged */
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char text[1024];
+        int size = snprintf(text, sizeof text, H64 "  one\n%s\n" H64 "  three\n", bad[i]);
+        CHECK(size > 0 && (size_t)size < sizeof text);
+        refuse_signed(text, (size_t)size, NULL, 2);
+    }
+    static const char with_nul[] = H64 "  a\0b\n";
+    refuse_signed(with_nul, sizeof with_nul - 1, NULL, 1);
+    refuse_signed("", 0, NULL, 0);
+    refuse_signed("\n", 1, NULL, 1);
+    refuse_signed(H64 "  file\n", strlen(H64 "  file\n"), &sha512, 1);
+    refuse_signed(H64 "  file\n\n", strlen(H64 "  file\n\n"), NULL, 2);
+}
+
 static void test_from_text(void) {
     fim_algorithm algorithm;
     char digest[FIM_DIGEST_TEXT_SIZE];
@@ -129,6 +192,7 @@ int main(void) {
     test_tagged();
     test_escapes();
     test_lines();
+    test_signed();
     test_from_text();
     return TEST_RESULT();
 }

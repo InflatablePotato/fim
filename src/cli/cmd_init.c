@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 typedef struct {
     fim_baseline *baseline;
     const fim_walk_options *options;
+    fim_hasher *hasher;
     const char *output; /* the path of the output below the root, or NULL if it is elsewhere */
     bool reported;      /* the reason for stopping has been printed */
 } init_run;
@@ -46,8 +48,8 @@ static fim_status record_entry(void *context, const fim_walk_entry *object) {
     fim_status status = fim_path_validate(object->path, strlen(object->path), windows);
     fim_entry entry = {0};
     if (status == FIM_OK) {
-        status =
-            fim_record_object(object, &run->options->open, run->baseline->algorithm, true, &entry);
+        status = fim_record_object(run->hasher, object, &run->options->open,
+                                   run->baseline->algorithm, true, &entry);
     }
     if (status != FIM_OK) {
         fim_entry_free(&entry);
@@ -274,6 +276,9 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
         status = fim_buffer_print(&header);
     }
     if (status == FIM_OK) {
+        status = fim_hasher_new(&run.hasher);
+    }
+    if (status == FIM_OK) {
         subject = args->files[0];
         fim_progress_start(args);
         status = fim_walk(root, options, record_entry, &run);
@@ -291,6 +296,7 @@ static int create_baseline(const fim_args *args, const fim_node *root, const cha
     options->exclude = NULL; /* these belong to the baseline, or are freed here */
     options->exclude_files = NULL;
     options->exclude_file_count = 0;
+    fim_hasher_free(run.hasher);
     fim_exclude_free(exclude);
     fim_baseline_free(&baseline);
     if (status != FIM_OK) {

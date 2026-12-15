@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #include "reporting/text.h"
 
 #include <inttypes.h>
@@ -87,7 +88,7 @@ void fim_text_no_digest(fim_buffer *b, const fim_baseline_counts *counts) {
                       counts->errors + placeholder + pseudo, counts->errors, placeholder, pseudo);
 }
 
-static void add_signature(fim_buffer *b, const fim_signature_info *signature) {
+void fim_text_signature(fim_buffer *b, const fim_signature_info *signature) {
     if (signature->state != FIM_SIGNATURE_VALID) {
         fim_text_field(
             b, "Signature:", signature->state == FIM_SIGNATURE_NONE ? "none" : "not checked");
@@ -107,7 +108,7 @@ void fim_text_baseline(fim_buffer *b, const char *file, const fim_signature_info
     fim_text_field(b, "Baseline:", file);
     fim_text_field(b, "ID:", baseline->id);
     fim_text_field(b, "Created:", baseline->created);
-    add_signature(b, signature);
+    fim_text_signature(b, signature);
     fim_text_field(b, "FIM version:", baseline->fim_version);
     fim_text_field(b, "Host:", baseline->host);
     fim_text_field(b, "Platform:", fim_platform_name(baseline->platform));
@@ -241,7 +242,7 @@ static void add_source(fim_buffer *b, const char *label, const fim_report_source
     fim_text_field(b, label, source->file);
     fim_text_field(b, "ID:", source->baseline->id);
     fim_text_field(b, "Created:", source->baseline->created);
-    add_signature(b, &source->signature);
+    fim_text_signature(b, &source->signature);
 }
 
 void fim_text_header(fim_buffer *b, const fim_report *report) {

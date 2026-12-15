@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_CORE_SIMILAR_H
 #define FIM_CORE_SIMILAR_H
 

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef FIM_BASELINE_BASELINE_H
 #define FIM_BASELINE_BASELINE_H
 

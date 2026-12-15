@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* The precedence of exit codes, spec section 7.3. */
 #include "core/status.h"
 #include "reporting/report.h"

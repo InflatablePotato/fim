@@ -1,12 +1,12 @@
 # FIM — File Integrity Monitor: Revised Specification
 
-Version 0.5 · Dec 14, 2026
+Version 0.6 · Dec 14, 2026
 
-FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settled the details of baseline format v1 and of the exit codes of `scan`; version 0.4 settled `verify`, `diff`, `export`, renames, JSON output and reports; version 0.5 settles signatures, keys and alternate data streams.
+FIM is an on-demand, cross-platform C17 command-line tool that records trusted file baselines and reports any change against them. Version 0.2 kept the v0.1 scope and fixed the gaps found in review; version 0.3 settled the details of baseline format v1 and of the exit codes of `scan`; version 0.4 settled `verify`, `diff`, `export`, renames, JSON output and reports; version 0.5 settled signatures, keys and alternate data streams; version 0.6 settles licensing, releases and signed checksum files.
 
 | Field | Value |
 | --- | --- |
-| Document version | 0.5 |
+| Document version | 0.6 |
 | Status | Revised proposal |
 | Application type | Command-line security utility |
 | Primary language | C17 |
@@ -79,7 +79,7 @@ FIM detects changes made by anyone who cannot also tamper with the baseline, the
 
 ### 2.5 Recommended high-assurance deployment
 
-1. Build a statically linked `fim` binary.
+1. Use a statically linked `fim` binary: a release that you have verified (section 14.1), or your own build.
 2. Keep the private key offline, on a separate machine or hardware token.
 3. Store the binary, baseline, signature and public key on read-only or removable media.
 4. Scan from that media, or boot the host from trusted media and scan its disk.
@@ -241,6 +241,7 @@ FIM never modifies, restores or deletes scanned files. It is an inspection tool,
 fim verify installer.exe --hash sha256:EXPECTED_HEX
 fim verify --checksum-file SHA256SUMS
 fim verify --checksum-file SHA256SUMS --ignore-missing
+fim verify --checksum-file SHA256SUMS --pubkey fim-release.pub
 ```
 
 `--checksum-file` reads the GNU coreutils format (`<hex>  <filename>`, also the BSD `SHA256 (file) = <hex>` form) used by most software downloads.
@@ -262,6 +263,8 @@ Every line is checked, and the most serious code wins (section 7.3).
 - Links are inaccessible unless `--follow-symlinks` is given.
 - `--ignore-missing` leaves out files that do not exist. If that leaves nothing that could be checked, FIM exits 3.
 - A checksum file without any line that can be used is an error (exit 4).
+- With `--pubkey`, the checksum file must have a valid signature by that key in `<file>.sig`. The file is read once, the signature is verified over those bytes, and only then are the same bytes parsed. A signature that is missing, malformed, made with another key or does not match is exit code 5, and no file is checked. Without `--pubkey`, FIM warns if there is a signature that it did not check. `--pubkey` with `--hash` is a usage error.
+- A **signed** checksum file is read strictly, both by `sign` and by `verify --pubkey`. Every line must have a known algorithm, a digest of the right length and a bare file name: not empty, not `.` or `..`, and without `/`, `\`, `:` or NUL. Empty lines, comments and escaped names are not allowed. If any line breaks these rules, the whole file is rejected with exit code 4 and no file is checked.
 
 ### 4.5 Baseline comparison
 
@@ -319,6 +322,7 @@ Design:
 - The signature is **detached**: `system-baseline.fim.sig` signs the exact bytes of `system-baseline.fim`. No JSON canonicalisation is needed, and the baseline format does not change when signing arrives.
 - The signature file records a format version, the algorithm (`ed25519`), the public-key fingerprint and the signature.
 - `scan`, `diff` and `info` verify the signature before parsing the baseline. The file is read into memory once, and the bytes that were verified are the bytes that are parsed.
+- A checksum file can be signed in the same way, for example for a release. The signature file has the same format. `verify --checksum-file` checks it with `--pubkey` (section 4.4).
 
 **One rule: to verify, pass `--pubkey`.** A valid signature by that key is then required. If the signature file is missing, unreadable, malformed, made with another key or does not match, FIM stops with exit code 5 and shows no results. Without `--pubkey`, nothing is verified. If a signature file exists, FIM then warns that the signature was not checked, and continues.
 
@@ -329,13 +333,15 @@ Design:
 | Command | Purpose |
 | --- | --- |
 | `fim keygen --out signing.key` | Create an Ed25519 key pair; the private key is encrypted with a passphrase by default |
-| `fim sign baseline.fim --key signing.key` | Write `baseline.fim.sig` |
+| `fim sign <file> --key signing.key` | Write `<file>.sig` for a baseline or a checksum file |
 | `fim check-sig baseline.fim --pubkey signing.pub` | Verify a signature on its own |
 
 - Keys are stored as PEM: the private key as PKCS#8, encrypted with AES-256-CBC and a key derived by PBKDF2-HMAC-SHA256 with 600,000 iterations, and the public key as SubjectPublicKeyInfo.
 - The public key is written next to the private one. `signing.key` gives `signing.pub`; any other name gets `.pub` added. `keygen` never replaces a file, because a lost private key cannot be recovered.
 - The fingerprint of a key is the SHA-256 digest of its SubjectPublicKeyInfo in DER form. In a signature file it only explains which key was used; it proves nothing.
-- `sign` signs only a valid baseline, and shows its ID, date, host and root.
+- `sign` signs only a valid baseline, of which it shows the ID, date, host and root, or a valid checksum file, of which it shows every digest and name. A file whose first character other than white space is `{` is read as a baseline, and any other as a checksum file. Anything invalid is exit code 4, and no signature is written.
+- `check-sig` verifies the signature of either kind, and does not parse the signed file.
+- **A key has one purpose.** The key that signs FIM's releases signs only their `SHA256SUMS`, never a baseline. Users who sign both baselines and checksum files should use a key for each, so that a signature of one kind can never stand for the other.
 - The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL; anything else, or no terminal and neither option, is a usage error. `keygen --no-passphrase` writes an unencrypted key.
 - FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
 - On POSIX, the private key has mode 600. The public key and the signature have mode 644, whatever the umask is, so that other accounts can verify; the baseline itself stays readable only by its owner (section 4.2). On Windows, only the user can read the private key, and the other files inherit the permissions of their directory.
@@ -618,7 +624,7 @@ The digests are shortened. `libexec/capture` has the capability `cap_net_raw+ep`
 }
 ```
 
-All five fields are required and no other is allowed. `key_fingerprint` has 64 hexadecimal digits, and `signature` is the base64 of exactly 64 bytes. The signature covers the exact bytes of the baseline file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
+All five fields are required and no other is allowed. `key_fingerprint` has 64 hexadecimal digits, and `signature` is the base64 of exactly 64 bytes. The signature covers the exact bytes of the signed file, a baseline or a checksum file. A compact binary format for very large baselines is a future option and will not be built before benchmarks show a need.
 
 ### 6.6 JSON output and reports
 
@@ -699,7 +705,7 @@ The executable is `fim`. Commands are verbs; options use long `--kebab-case` nam
 | `--follow-symlinks` | Follow symbolic links |
 | `--cross-mounts` | Cross filesystem boundaries |
 | `--include-offline` | Read cloud placeholders, which downloads them (Windows) |
-| `--pubkey <file>` | Require a valid signature by this key, for `scan`, `diff`, `info` and `check-sig` |
+| `--pubkey <file>` | Require a valid signature by this key, for `scan`, `diff`, `info`, `check-sig` and `verify --checksum-file` |
 | `--expect-id <id>` | Accept only this baseline ID, for `scan` and `info` |
 | `--not-before <date>` | Accept no older baseline, for `scan` and `info` |
 | `--out <file>` | Where `keygen` writes the private key |
@@ -753,6 +759,7 @@ FIM is C17 built with CMake, using OpenSSL 3 for all cryptography and one vendor
 | --- | --- | --- |
 | Language | C17 | Avoid VLAs and `<threads.h>`, which MSVC does not fully support |
 | Cryptography | OpenSSL 3.x (EVP) | SHA-2, SHA-3 and Ed25519 from one library |
+| OpenSSL configuration | Never read | FIM ignores `openssl.cnf`, `OPENSSL_CONF` and `OPENSSL_MODULES`, because they can load code into the process |
 | JSON | yyjson (vendored) | Fast, MIT-licensed, fuzzed upstream; cJSON is the fallback |
 | Unicode | utf8proc (vendored) | Normalisation and case folding for warnings only |
 | BLAKE3 (later) | Official BLAKE3 C implementation | Vendored when added |
@@ -805,7 +812,7 @@ FIM must stay lightweight on directories of 500,000+ files: memory use grows wit
 
 ### 10.1 Concurrency
 
-Scanning is single-threaded until Milestone 6. Multithreaded hashing is added only after benchmarks on large trees show I/O is not already the bottleneck. Output order stays sorted regardless of thread count.
+Scanning is single-threaded. Milestone 6a measured large trees (`docs/benchmarks.md`): on an NVMe drive, several readers are up to ten times faster. Multithreaded hashing therefore gets a milestone of its own after v0.9.0. Its default number of threads must be conservative, because several readers can make a spinning disk slower than one. Output order stays sorted regardless of thread count.
 
 ## 11. Out of scope
 
@@ -836,8 +843,12 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
    - Deliverable: a complete command-line utility.
 5. **Milestone 5 — Signing and extended metadata.** `keygen`, `sign`, `check-sig`; signature checks in `scan`, `diff`, `info`; `--pubkey`, `--expect-id`, `--not-before`; Windows alternate data streams; threat-model and security documentation; an external review of the parsers and signing code if possible.
    - Deliverable: a security-hardened application.
-6. **Milestone 6 — Release.** Static release builds; code signing for Windows and macOS; packaging; benchmarks on large trees and optional multithreaded hashing; full documentation.
-   - Deliverable: FIM v1.0.
+6. **Milestone 6 — Release.**
+   - **6a — Beta release.** License; static release builds; a release workflow with signed checksums and build provenance; `SECURITY.md`; benchmarks on large trees; full documentation. Deliverable: FIM v0.9.0, a beta.
+   - **6b — Friendly mode.** To be specified before it starts.
+   - **Multithreaded hashing.** After v0.9.0, in a milestone of its own (section 10.1).
+
+FIM v1.0 follows later, once the beta has been used in practice. It has no date and is not part of Milestone 6.
 
 ## 13. Testing strategy
 
@@ -882,6 +893,11 @@ A false "changed" wastes time; a false "unchanged" is a security failure. Tests 
 | No signature file, with `--pubkey` | Signature failure, exit 5 |
 | Signature file present, without `--pubkey` | Warning; the exit code does not change |
 | Older signed baseline with `--expect-id` or `--not-before` | Rejected, exit 4 |
+| `verify --pubkey`: checksum file or signature edited, another key, or no `.sig` | Signature failure, exit 5, no file checked |
+| `verify --pubkey`: validly signed, but one line has a path, `..`, an unknown algorithm or a digest of the wrong length | Whole file rejected, exit 4, no file checked |
+| `sign` with such a checksum file | Rejected, exit 4, no signature written |
+| `OPENSSL_CONF` names a file that loads a module | Ignored |
+| Release binary | Full test suite passes; no unexpected dynamic dependency |
 | Private key that other users can read | Refused, exit 3 |
 | Wrong passphrase for the private key | Exit 5, no signature written |
 | Modes of new files on POSIX | Private key and baseline 600, public key and signature 644 |
@@ -916,15 +932,21 @@ Release builds link OpenSSL statically so each platform gets one self-contained 
 
 | Platform | Artifact |
 | --- | --- |
-| Linux | Static `fim` (x86-64, arm64); optional .deb and .rpm |
-| Windows | Code-signed `fim.exe` (x64, arm64) |
-| macOS | Signed and notarised universal binary |
+| Linux | Fully static `fim` with musl (x86-64, arm64), each in a `.tar.gz` |
+| Windows | `fim.exe` (x64) with a static C runtime, in a `.zip`; imports only DLLs that are part of Windows |
+| macOS | Universal `fim` (x86-64, arm64), in a `.tar.gz`; links only `libSystem`, which macOS does not offer as a static library |
 
-Every release ships a `SHA256SUMS` file and its signature, so users can check FIM with FIM.
+Each archive also contains the license files and the man page. CI checks the dynamic dependencies of every binary and runs the full test suite on it. Later: Windows arm64, `.deb` and `.rpm`.
+
+Binaries are not signed with a paid certificate, so Windows SmartScreen and macOS Gatekeeper warn about them. The README says so and explains how to verify a download.
+
+Every release ships a `SHA256SUMS` file and its signature `SHA256SUMS.sig`, made by `fim sign` with a key used only for releases, so users can check FIM with FIM. The public key is in the repository and in every release. The guide also shows how to check without FIM, because a manipulated `fim` could vouch for itself. Once the repository is public, releases also have build provenance attestations from GitHub.
+
+A version tag `vX.Y.Z` starts the release workflow. It must match the version in `CMakeLists.txt`. The workflow makes a draft, which a person publishes.
 
 ### 14.2 Licensing
 
-OpenSSL 3 is Apache-2.0, which is compatible with MIT, BSD, Apache-2.0 and GPLv3, but not GPLv2-only. FIM's own license is chosen from that compatible set before the first public commit.
+FIM is licensed under Apache-2.0, like OpenSSL 3. `LICENSE` has the text, `NOTICE` the copyright, and `THIRD_PARTY_LICENSES` the licenses of everything that is in a release binary: OpenSSL, yyjson, utf8proc and, on Linux, musl. Every source file of FIM has an SPDX header; vendored files stay unchanged.
 
 ### 14.3 Repository layout
 
@@ -952,6 +974,11 @@ fim/
 ├── docs/
 │   ├── architecture.md
 │   ├── usage.md
+│   ├── fim.1                # man page
+│   ├── verify-download.md
+│   ├── fim-release.pub      # public key of the releases
+│   ├── releasing.md
+│   ├── benchmarks.md
 │   ├── baseline-format.md
 │   ├── threat-model.md
 │   └── security.md
@@ -959,6 +986,8 @@ fim/
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── LICENSE
+├── NOTICE
+├── THIRD_PARTY_LICENSES
 ├── README.md
 ├── SECURITY.md          # how to report vulnerabilities
 ├── CONTRIBUTING.md
@@ -967,7 +996,7 @@ fim/
 
 ## 15. Known limitations and future possibilities
 
-### 15.1 Known limitations in v1.0
+### 15.1 Known limitations in v0.9
 
 - FIM cannot protect itself on a host where the attacker has root or admin rights (section 2).
 - Extended attributes other than Linux file capabilities, SELinux labels, ACLs and macOS quarantine flags are not recorded.
@@ -977,6 +1006,7 @@ fim/
 - On Windows, other programs cannot write to, rename or delete a file while FIM is hashing it (section 5.3).
 - Alternate data streams of the scanned root are not recorded, and `hash` and `verify` ignore streams (section 5.4).
 - FIM has no list of revoked keys. On macOS it does not check the access control list of a private key.
+- Release binaries have no paid code signature (section 14.1). Their release key is a secret of GitHub Actions, so whoever controls the repository can sign a release.
 
 ### 15.2 Future possibilities
 
@@ -1004,6 +1034,8 @@ All four open decisions from v0.1 are now resolved.
 | Baseline signing | Milestone 5, detached signature | The baseline format needs no change when signing arrives |
 | JSON parser | Vendored yyjson | Mature and fuzzed; avoids a hand-written parser of untrusted input |
 | Filename encoding | UTF-8 with base64 fallback | Every legal filename can be stored |
+| License | Apache-2.0 | Same as OpenSSL 3; has a patent grant |
+| Code signing | None that costs money | Signed checksums and provenance attestations instead |
 
 | Component | Decision |
 | --- | --- |
@@ -1013,7 +1045,7 @@ All four open decisions from v0.1 are now resolved.
 | Default hash | SHA-256 |
 | Execution model | On demand, no background services |
 | Platforms | Linux, Windows, macOS from Milestone 1 |
-| Initial release | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3, v0.4.0 at Milestone 4, v0.5.0 at Milestone 5; v1.0 at Milestone 6 |
+| Releases | v0.1.0 at Milestone 1, v0.3.0 at Milestone 3, v0.4.0 at Milestone 4, v0.5.0 at Milestone 5, v0.9.0 (beta) at Milestone 6a; v1.0 later |
 
 ## Conclusion
 

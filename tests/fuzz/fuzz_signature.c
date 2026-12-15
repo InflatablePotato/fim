@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Fuzz target for the parser of signature files. Any input is allowed to be rejected. One that is
  * accepted must be written and read back without any change, and must not vouch for anything.
