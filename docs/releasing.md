@@ -13,13 +13,21 @@ Make it once, on a computer that you trust, with a `fim` that you have built you
 fim keygen --out fim-release.key
 ```
 
-Choose a long random passphrase. Then give both to GitHub. The second command asks for the passphrase, so that it
-does not end up in the history of your shell:
+Choose a long random passphrase.
+
+**The two secrets are set only as environment secrets of the environment `release`, never as repository secrets.**
+A repository secret can be read by a workflow on any branch. The environment can be used only by tags `vX.Y.Z`,
+and only the job *Sign* uses it. Make the environment first, with this rule (under *Settings*, *Environments*,
+*Deployment branches and tags*: *Selected branches and tags*, a rule of type *Tag* with the pattern `v*.*.*`, and
+no branch). Then set the secrets in it. The second command asks for the passphrase, so that it does not end up
+in the history of your shell:
 
 ```
-gh secret set FIM_RELEASE_KEY < fim-release.key
-gh secret set FIM_RELEASE_PASSPHRASE
+gh secret set FIM_RELEASE_KEY --env release < fim-release.key
+gh secret set FIM_RELEASE_PASSPHRASE --env release
 ```
+
+Check with `gh secret list` that the repository itself has no secrets of these names.
 
 Keep a copy of `fim-release.key` and the passphrase offline, in two different places. GitHub does not show secrets
 again, and a lost key cannot be recovered.
@@ -50,13 +58,16 @@ have seen.
 
 ## What protects the secrets
 
-- Only one step, *Sign SHA256SUMS*, can see them. The jobs that build and test cannot.
+- They are secrets of the environment `release`, which only tags `vX.Y.Z` may use, and only the job *Sign* uses
+  it. Within that job only one step, *Sign SHA256SUMS*, can see them. The jobs that build and test cannot.
 - The key is written to a directory that only this user can read, and deleted as soon as it has been used.
 - The passphrase goes to `fim` through `--passphrase-env`. Neither secret is ever an argument or printed.
 - Pull requests get no secrets. They rehearse `scripts/sign-release.sh` with a key that is thrown away.
 - Every action is pinned to a commit.
 
-Anyone who can push a tag or change a workflow on `master` can use the key.
+The workflow starts only for tags `vX.Y.Z` and cannot be started by hand. Anyone who can push such a tag, or
+change the workflow on `master` and tag that, can still use the key. A ruleset that lets only you make tags `v*`
+closes that.
 
 ## If the key is lost or stolen
 

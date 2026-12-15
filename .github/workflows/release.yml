@@ -2,9 +2,11 @@
 # Makes a draft release for a version tag such as v0.9.0. docs/releasing.md explains the steps.
 name: Release
 
+# Only a version tag such as v0.9.0 starts it, and nothing else: there is no run by hand. The check
+# job repeats the rule, and every other job needs that job.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions: {}
 
@@ -29,10 +31,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Compare the tag with the version, and look for the key
-        env:
-          HAS_SECRETS: ${{ secrets.FIM_RELEASE_KEY != '' && secrets.FIM_RELEASE_PASSPHRASE != '' }}
+      - name: Compare the tag with the version
         run: |
+          if [ "$GITHUB_REF_TYPE" != tag ] ||
+            ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "Only a tag vX.Y.Z makes a release, not the $GITHUB_REF_TYPE $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
           version=$(sed -nE 's/^project\(fim VERSION ([0-9.]+) .*/\1/p' CMakeLists.txt)
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "The tag is $GITHUB_REF_NAME, but CMakeLists.txt has version $version" >&2
@@ -40,10 +45,6 @@ jobs:
           fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
             echo "The tag is not on master" >&2
-            exit 1
-          fi
-          if [ "$HAS_SECRETS" != true ]; then
-            echo "FIM_RELEASE_KEY or FIM_RELEASE_PASSPHRASE is not set" >&2
             exit 1
           fi
           scripts/check-release-key.sh --required
@@ -55,9 +56,12 @@ jobs:
       contents: read
     uses: ./.github/workflows/build-release.yml
 
+  # The secrets are in the environment "release", which only tags vX.Y.Z may use (docs/releasing.md).
+  # sign-release.sh stops if they are missing.
   sign:
     name: Sign
     needs: build
+    environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
