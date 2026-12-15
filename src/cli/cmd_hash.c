@@ -13,6 +13,7 @@
 typedef struct {
     const fim_args *args;
     const fim_walk_options *options;
+    fim_hasher *hasher;
     const char *operand; /* the path on the command line that is being hashed */
     bool printed;        /* a block has been printed, so the next needs a blank line */
     int exit_code;
@@ -60,8 +61,9 @@ static fim_status print_file(hash_run *run, const char *name, const fim_walk_ent
     fim_node *node = entry->node;
     fim_algorithm algorithm = run->args->algorithm;
     char digest[FIM_DIGEST_TEXT_SIZE];
-    fim_status status = fim_hash_with_retry(entry->parent, entry->name, &run->options->open,
-                                            entry->retried, node, algorithm, digest);
+    fim_status status =
+        fim_hash_with_retry(run->hasher, entry->parent, entry->name, &run->options->open,
+                            entry->retried, node, algorithm, digest);
     if (status != FIM_OK) {
         return status;
     }
@@ -147,8 +149,8 @@ static fim_status add_object(hash_run *run, const char *name, const fim_walk_ent
     }
     char digest[FIM_DIGEST_TEXT_SIZE];
     if (found == FIM_OK && type == FIM_TYPE_REGULAR) {
-        found = fim_hash_with_retry(entry->parent, entry->name, &run->options->open, entry->retried,
-                                    node, run->args->algorithm, digest);
+        found = fim_hash_with_retry(run->hasher, entry->parent, entry->name, &run->options->open,
+                                    entry->retried, node, run->args->algorithm, digest);
     }
     if (found == FIM_ERR_NO_MEMORY || found == FIM_ERR_CRYPTO || found == FIM_ERR_INTERRUPTED) {
         return found;
@@ -301,7 +303,10 @@ int fim_run_hash(const fim_args *args) {
 
     bool json = args->format == FIM_FORMAT_JSON;
     run.operand = "standard output"; /* what an error is about if it has to do with no file */
-    status = json ? start_json(&run) : FIM_OK;
+    status = fim_hasher_new(&run.hasher);
+    if (status == FIM_OK && json) {
+        status = start_json(&run);
+    }
     for (size_t i = 0; status == FIM_OK && i < args->file_count; i++) {
         run.operand = args->files[i];
         status = hash_operand(&run);
@@ -317,6 +322,7 @@ int fim_run_hash(const fim_args *args) {
     } else if (status != FIM_OK) {
         report_error(&run, status == FIM_ERR_IO ? "standard output" : run.operand, status);
     }
+    fim_hasher_free(run.hasher);
     fim_exclude_free(exclude);
     return run.exit_code;
 }

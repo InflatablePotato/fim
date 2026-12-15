@@ -6,6 +6,19 @@
 #include "core/interrupt.h"
 #include "core/progress.h"
 
+struct fim_hasher {
+    unsigned char buffer[FIM_READ_CHUNK_SIZE];
+};
+
+fim_status fim_hasher_new(fim_hasher **hasher) {
+    *hasher = malloc(sizeof **hasher);
+    return *hasher == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
+}
+
+void fim_hasher_free(fim_hasher *hasher) {
+    free(hasher);
+}
+
 static fim_status hash_stream(fim_node *node, fim_digest *digest, unsigned char *buffer,
                               uint64_t *total) {
     *total = 0;
@@ -59,16 +72,13 @@ static fim_status check_unchanged(const fim_node *node, uint64_t bytes_read) {
     return node->writers_allowed ? FIM_ERR_MAY_HAVE_CHANGED : FIM_OK;
 }
 
-fim_status fim_hash_node(fim_node *node, fim_algorithm algorithm, char text[FIM_DIGEST_TEXT_SIZE]) {
+fim_status fim_hash_node(fim_hasher *hasher, fim_node *node, fim_algorithm algorithm,
+                         char text[FIM_DIGEST_TEXT_SIZE]) {
     fim_digest *digest = NULL;
-    unsigned char *buffer = malloc(FIM_READ_CHUNK_SIZE);
-    if (buffer == NULL) {
-        return FIM_ERR_NO_MEMORY;
-    }
     uint64_t bytes_read = 0;
     fim_status status = fim_digest_new(algorithm, &digest);
     if (status == FIM_OK) {
-        status = hash_stream(node, digest, buffer, &bytes_read);
+        status = hash_stream(node, digest, hasher->buffer, &bytes_read);
     }
     if (status == FIM_OK) {
         status = check_unchanged(node, bytes_read);
@@ -77,15 +87,14 @@ fim_status fim_hash_node(fim_node *node, fim_algorithm algorithm, char text[FIM_
         status = fim_digest_final(digest, text);
     }
     fim_digest_free(digest);
-    free(buffer);
     return status;
 }
 
-fim_status fim_hash_with_retry(const fim_node *parent, const char *name,
+fim_status fim_hash_with_retry(fim_hasher *hasher, const fim_node *parent, const char *name,
                                const fim_open_options *options, bool already_retried,
                                fim_node *node, fim_algorithm algorithm,
                                char text[FIM_DIGEST_TEXT_SIZE]) {
-    fim_status status = fim_hash_node(node, algorithm, text);
+    fim_status status = fim_hash_node(hasher, node, algorithm, text);
     if (!fim_status_is_change(status) || already_retried) {
         return status;
     }
@@ -97,5 +106,5 @@ fim_status fim_hash_with_retry(const fim_node *parent, const char *name,
     if (node->metadata.type != FIM_TYPE_REGULAR) {
         return FIM_ERR_CHANGED; /* something else has taken its place */
     }
-    return fim_hash_node(node, algorithm, text);
+    return fim_hash_node(hasher, node, algorithm, text);
 }

@@ -34,6 +34,7 @@ static const struct {
 typedef struct {
     const fim_args *args;
     fim_open_options open;
+    fim_hasher *hasher;
     uint64_t counts[RESULT_COUNT];
     uint64_t ignored;
     int exit_code;
@@ -63,7 +64,7 @@ static fim_status check_type(const fim_node *node) {
     }
 }
 
-static fim_status hash_path(const char *path, const fim_open_options *options,
+static fim_status hash_path(fim_hasher *hasher, const char *path, const fim_open_options *options,
                             fim_algorithm algorithm, char digest[FIM_DIGEST_TEXT_SIZE]) {
     fim_node node;
     fim_status status = fim_fs_open_at(NULL, path, options, &node);
@@ -76,7 +77,8 @@ static fim_status hash_path(const char *path, const fim_open_options *options,
     }
     status = check_type(&node);
     if (status == FIM_OK) {
-        status = fim_hash_with_retry(NULL, path, options, retried, &node, algorithm, digest);
+        status =
+            fim_hash_with_retry(hasher, NULL, path, options, retried, &node, algorithm, digest);
     }
     (void)fim_fs_close(&node); /* only read from, so nothing can be lost */
     return status;
@@ -99,7 +101,8 @@ static fim_status check_file(const verify_run *run, outcome *o) {
         o->result = INVALID;
         return FIM_OK;
     }
-    fim_status status = hash_path(expected->name, &run->open, expected->algorithm, o->actual);
+    fim_status status =
+        hash_path(run->hasher, expected->name, &run->open, expected->algorithm, o->actual);
     switch (status) {
     case FIM_OK:
         o->result = strcmp(o->actual, expected->digest) == 0 ? VERIFIED : MISMATCH;
@@ -247,7 +250,10 @@ static int verify_all(const fim_args *args, const fim_checksums *checksums) {
                       .open = {.follow_symlinks = args->follow_symlinks,
                                .include_offline = args->include_offline}};
     bool json = args->format == FIM_FORMAT_JSON;
-    fim_status status = json ? start_json(&run) : FIM_OK;
+    fim_status status = fim_hasher_new(&run.hasher);
+    if (status == FIM_OK && json) {
+        status = start_json(&run);
+    }
     for (size_t i = 0; status == FIM_OK && i < checksums->count; i++) {
         status = verify_one(&run, &checksums->items[i]);
     }
@@ -260,6 +266,7 @@ static int verify_all(const fim_args *args, const fim_checksums *checksums) {
     } else if (json) {
         yyjson_mut_doc_free(run.json.doc);
     }
+    fim_hasher_free(run.hasher);
     if (status != FIM_OK) {
         fim_print_message(status == FIM_ERR_IO ? "standard output" : NULL,
                           fim_status_message(status));

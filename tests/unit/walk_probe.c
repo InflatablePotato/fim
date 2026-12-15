@@ -40,6 +40,7 @@ static fim_status wait_for_line(void) {
 
 typedef struct {
     const fim_walk_options *options;
+    fim_hasher *hasher;
     bool retry;
 } probe_run;
 
@@ -58,10 +59,10 @@ static fim_status visit(void *context, const fim_walk_entry *entry) {
     char *path = NULL;
     fim_status result = entry->status;
     if (result == FIM_OK && entry->node->metadata.type == FIM_TYPE_REGULAR) {
-        result = run->retry
-                     ? fim_hash_with_retry(entry->parent, entry->name, &run->options->open,
-                                           entry->retried, entry->node, FIM_ALG_SHA256, digest)
-                     : fim_hash_node(entry->node, FIM_ALG_SHA256, digest);
+        result = run->retry ? fim_hash_with_retry(run->hasher, entry->parent, entry->name,
+                                                  &run->options->open, entry->retried, entry->node,
+                                                  FIM_ALG_SHA256, digest)
+                            : fim_hash_node(run->hasher, entry->node, FIM_ALG_SHA256, digest);
     }
     if (result == FIM_OK && entry->node->followed_link && entry->node->is_open) {
         result = fim_fs_handle_path(entry->node, &path);
@@ -85,13 +86,17 @@ int main(int argc, char **argv) {
         fim_walk_options options = {.open.follow_symlinks = strcmp(argv[1], "follow") == 0};
         probe_run run = {.options = &options, .retry = strcmp(argv[1], "retry") == 0};
         fim_node root;
-        status = fim_fs_open_at(NULL, argv[2], &(fim_open_options){0}, &root);
+        status = fim_hasher_new(&run.hasher);
+        if (status == FIM_OK) {
+            status = fim_fs_open_at(NULL, argv[2], &(fim_open_options){0}, &root);
+        }
         if (status == FIM_OK) {
             status = fim_walk(&root, &options, visit, &run);
             if (fim_fs_close(&root) != FIM_OK) {
                 status = FIM_ERR_IO;
             }
         }
+        fim_hasher_free(run.hasher);
     }
     if (status != FIM_OK) {
         (void)fprintf(stderr, "walk_probe: %s\n", fim_status_message(status));

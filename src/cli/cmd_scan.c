@@ -18,6 +18,7 @@
 typedef struct {
     const fim_baseline *baseline;
     const fim_walk_options *options;
+    fim_hasher *hasher;
     fim_comparison *comparison;
 } scan_run;
 
@@ -28,7 +29,7 @@ typedef struct {
 
 static fim_status record(void *context, bool read_content, fim_entry *entry) {
     const record_request *request = context;
-    return fim_record_object(request->object, &request->run->options->open,
+    return fim_record_object(request->run->hasher, request->object, &request->run->options->open,
                              request->run->baseline->algorithm, read_content, entry);
 }
 
@@ -132,6 +133,9 @@ static int scan_root(const fim_args *args, const fim_signature_info *signature,
             fim_exclude_new(args->excludes, args->exclude_count, args->exclude_ignore_case, &extra);
     }
     if (status == FIM_OK) {
+        status = fim_hasher_new(&run.hasher);
+    }
+    if (status == FIM_OK) {
         fim_compare_options compare = {.baseline = baseline,
                                        .platform = report.platform,
                                        .patterns = args->excludes,
@@ -166,6 +170,7 @@ static int scan_root(const fim_args *args, const fim_signature_info *signature,
         exit_code = fim_status_exit_code(status);
     }
     fim_compare_free(run.comparison);
+    fim_hasher_free(run.hasher);
     fim_exclude_free(extra);
     fim_exclude_free(exclude);
     fim_report_free(&report);

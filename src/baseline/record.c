@@ -81,8 +81,8 @@ static fim_status set_xattrs(const fim_node *node, fim_entry *entry) {
     return FIM_OK;
 }
 
-static fim_status hash_stream(const fim_node *node, const char *name, fim_algorithm algorithm,
-                              fim_stream *stream) {
+static fim_status hash_stream(fim_hasher *hasher, const fim_node *node, const char *name,
+                              fim_algorithm algorithm, fim_stream *stream) {
     fim_node opened;
     fim_status status = fim_fs_open_stream(node, name, &opened);
     if (status != FIM_OK) {
@@ -90,7 +90,7 @@ static fim_status hash_stream(const fim_node *node, const char *name, fim_algori
     }
     char hash[FIM_DIGEST_TEXT_SIZE];
     stream->size = opened.metadata.size;
-    status = fim_hash_node(&opened, algorithm, hash);
+    status = fim_hash_node(hasher, &opened, algorithm, hash);
     (void)fim_fs_close(&opened); /* only read from, so nothing can be lost */
     if (status == FIM_OK) {
         status = fim_copy_text(name, &stream->name);
@@ -107,7 +107,8 @@ static bool is_same_list(const fim_stream_list *list, const fim_entry *entry) {
     return same;
 }
 
-static fim_status hash_streams(const fim_node *node, fim_algorithm algorithm, fim_entry *entry) {
+static fim_status hash_streams(fim_hasher *hasher, const fim_node *node, fim_algorithm algorithm,
+                               fim_entry *entry) {
     fim_stream_list list;
     fim_status status = fim_fs_list_streams(node, &list);
     if (status != FIM_OK || !list.supported) {
@@ -119,7 +120,7 @@ static fim_status hash_streams(const fim_node *node, fim_algorithm algorithm, fi
         status = entry->streams == NULL ? FIM_ERR_NO_MEMORY : FIM_OK;
     }
     for (size_t i = 0; status == FIM_OK && i < list.count; i++) {
-        status = hash_stream(node, list.items[i].name, algorithm,
+        status = hash_stream(hasher, node, list.items[i].name, algorithm,
                              &entry->streams[entry->stream_count++]);
     }
     bool any = list.count > 0;
@@ -137,26 +138,28 @@ static fim_status hash_streams(const fim_node *node, fim_algorithm algorithm, fi
 }
 
 /* Tries once more if the streams changed. On failure the caller frees what the entry has. */
-static fim_status set_streams(const fim_node *node, fim_algorithm algorithm, fim_entry *entry) {
-    fim_status status = hash_streams(node, algorithm, entry);
+static fim_status set_streams(fim_hasher *hasher, const fim_node *node, fim_algorithm algorithm,
+                              fim_entry *entry) {
+    fim_status status = hash_streams(hasher, node, algorithm, entry);
     if (fim_status_is_change(status)) {
         fim_entry_free_streams(entry);
-        status = hash_streams(node, algorithm, entry);
+        status = hash_streams(hasher, node, algorithm, entry);
     }
     return status;
 }
 
 /* Finds out what cannot be known without opening the object. */
-static fim_status read_object(const fim_walk_entry *object, const fim_open_options *open,
-                              fim_algorithm algorithm, bool read_content, fim_entry *entry) {
+static fim_status read_object(fim_hasher *hasher, const fim_walk_entry *object,
+                              const fim_open_options *open, fim_algorithm algorithm,
+                              bool read_content, fim_entry *entry) {
     if (object->status != FIM_OK) {
         return object->status;
     }
     fim_node *node = object->node;
     if (read_content && object->type == FIM_TYPE_REGULAR) {
         char hash[FIM_DIGEST_TEXT_SIZE];
-        fim_status status = fim_hash_with_retry(object->parent, object->name, open, object->retried,
-                                                node, algorithm, hash);
+        fim_status status = fim_hash_with_retry(hasher, object->parent, object->name, open,
+                                                object->retried, node, algorithm, hash);
         if (status == FIM_OK) {
             status = fim_copy_text(hash, &entry->hash);
         }
@@ -167,7 +170,7 @@ static fim_status read_object(const fim_walk_entry *object, const fim_open_optio
     /* Only now, because a second attempt at hashing opens the file again. */
     fim_status status = FIM_OK;
     if (read_content && (object->type == FIM_TYPE_REGULAR || object->type == FIM_TYPE_DIRECTORY)) {
-        status = set_streams(node, algorithm, entry);
+        status = set_streams(hasher, node, algorithm, entry);
     }
     if (status == FIM_OK) {
         status = set_xattrs(node, entry);
@@ -175,10 +178,11 @@ static fim_status read_object(const fim_walk_entry *object, const fim_open_optio
     return status == FIM_OK ? set_link_target(node, entry) : status;
 }
 
-fim_status fim_record_object(const fim_walk_entry *object, const fim_open_options *open,
-                             fim_algorithm algorithm, bool read_content, fim_entry *entry) {
+fim_status fim_record_object(fim_hasher *hasher, const fim_walk_entry *object,
+                             const fim_open_options *open, fim_algorithm algorithm,
+                             bool read_content, fim_entry *entry) {
     *entry = (fim_entry){0};
-    fim_status status = read_object(object, open, algorithm, read_content, entry);
+    fim_status status = read_object(hasher, object, open, algorithm, read_content, entry);
     if (status != FIM_OK) {
         fim_entry_free(entry); /* no hash or link target of something that could not be read */
         if (is_fatal(status)) {
