@@ -800,21 +800,17 @@ class CliTest(BaselineCases, ReportCases, SigningCases, unittest.TestCase):
     # Cloud placeholders
 
     @unittest.skipUnless(WINDOWS, "only Windows marks files as offline")
-    def test_offline_file(self):
+    def test_offline_attribute_alone(self):
+        """Whoever can write to a file can mark it offline (attrib +O). Without the reparse tag of
+        a cloud file, that does not make it a placeholder, so it is read."""
         self.mkdir("root")
         digest = self.write("root/a", b"a")
         other = self.write("root/b", b"b")
         set_attributes = ctypes.windll.kernel32.SetFileAttributesW
         offline = 0x1000  # FILE_ATTRIBUTE_OFFLINE
         self.assertTrue(set_attributes(ctypes.c_wchar_p(self.path("root/a")), offline))
-        message = "cloud placeholder, not downloaded"
-        code, stdout, stderr = self.run_fim("hash", "root")
-        self.assertEqual(stderr, f"fim: [SKIP] root/a: {message}\n")
-        self.assertEqual((code, stdout), (0, block("root/b", other)))
-        self.check_tree(["root/a"], [], [f"[SKIP] root/a: {message}"])
-        self.check_tree(
-            ["--include-offline", "root"], [block("root/a", digest), block("root/b", other)]
-        )
+        self.check_tree(["root"], [block("root/a", digest), block("root/b", other)])
+        self.check_tree(["root/a"], [block("root/a", digest)])
 
     @unittest.skipUnless(WINDOWS, "needs the Windows Cloud Files API")
     def test_cloud_placeholder(self):

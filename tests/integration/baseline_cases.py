@@ -312,8 +312,6 @@ class BaselineCases:
 
     def test_options_include_offline(self):
         self.make_tree()
-        if WINDOWS:
-            self.set_offline("root/dir-x")
         self.check_options("--include-offline", include_offline=True)
         self.assertEqual(self.entries()["dir-x"]["hash"], sha256(b"x"))
 
@@ -431,33 +429,26 @@ class BaselineCases:
         self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(path, attribute))
 
     @unittest.skipUnless(WINDOWS, "only Windows marks files as offline")
-    def test_placeholder_in_baseline(self):
+    def test_offline_attribute_in_baseline(self):
+        """FILE_ATTRIBUTE_OFFLINE alone, which anyone who can write may set, makes no placeholder."""
         self.make_tree()
         self.set_offline("root/dir-x")
-        message = "cloud placeholder, not downloaded"
-        self.init(errors=[f"[SKIP] dir-x: {message}"])
+        self.init()
         entry = self.entries()["dir-x"]
-        self.assertEqual((entry["status"], entry["reason"]), ("skipped", "cloud_placeholder"))
-        self.assertNotIn("hash", entry)
-        info = os.stat(self.path("root/dir-x"))
-        self.assertEqual((entry["size"], entry["mtime_ns"]), (1, info.st_mtime_ns))
-        self.assertIs(self.load()["scan_complete"], True)
-        _, stdout, _ = self.run_fim("info", "base.fim")
-        self.assertIn(NO_DIGEST.format(1, 0, 1, 0), stdout)
-
-        stdout = self.scan([f"[SKIP] dir-x ({message})"], 0)
-        self.assertIn(NO_DIGEST.format(1, 0, 1, 0), stdout)
-        self.set_offline("root/dir-x", False)
-        self.scan(["[NEW]  dir-x (no baseline digest)"], 1)
-        os.remove(self.path("root/dir-x"))
-        self.scan(["[DEL]  dir-x"], 1)
+        self.assertEqual((entry["status"], entry["hash"]), ("ok", sha256(b"x")))
+        self.scan([], 0)
+        self.rewrite_file("root/dir-x", b"y")
+        self.set_offline("root/dir-x")
+        self.scan(["[MOD]  dir-x"], 1)
 
     @unittest.skipUnless(WINDOWS, "only Windows marks files as offline")
-    def test_placeholder_at_scan(self):
+    def test_offline_attribute_at_scan(self):
+        """A change cannot hide behind attrib +O."""
         self.make_tree()
         self.init()
+        self.rewrite_file("root/dir-x", b"y")
         self.set_offline("root/dir-x")
-        self.scan(["[SKIP] dir-x (cloud placeholder, not downloaded)"], 3)
+        self.scan(["[MOD]  dir-x"], 1)  # FIM does not record the attribute
 
     @unittest.skipUnless(WINDOWS, "needs the Windows Cloud Files API")
     def test_real_placeholder_in_baseline(self):
