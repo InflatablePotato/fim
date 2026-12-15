@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request makes an older run pointless. A release is never cancelled.
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Unlike the default, this also fails if a command before a pipe fails.
 defaults:
   run:
@@ -40,6 +45,7 @@ jobs:
       # 3.24.4, for both architectures
       ALPINE: alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
       FIM: build/release-static/fim
+      FIM_TEST_SKIP_LARGE: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,14 +93,41 @@ jobs:
     timeout-minutes: 60
     env:
       FIM: build/release-static/Release/fim.exe
+      FIM_TEST_SKIP_LARGE: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      # Without a debug build of OpenSSL, which nothing here uses.
+      TRIPLET: x64-windows-static-release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Building OpenSSL takes 10 minutes, so pull requests keep it. A release always builds it from
+      # source, so that nothing that an earlier run stored can end up in a release.
+      - name: Set up vcpkg
+        id: vcpkg
+        run: |
+          cache="${GITHUB_WORKSPACE//\\//}/../vcpkg-cache"
+          mkdir -p "$cache"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$(cygpath -w "$cache")" >> "$GITHUB_ENV"
+          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Restore OpenSSL
+        id: restore
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ env.TRIPLET }}-${{ hashFiles('vcpkg*.json') }}-${{ steps.vcpkg.outputs.image }}
+      - name: Configure
+        run: |
+          cmake --preset release-static -DVCPKG_TARGET_TRIPLET="$TRIPLET" \
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT//\\//}/scripts/buildsystems/vcpkg.cmake"
+      - name: Save OpenSSL
+        if: github.ref_type != 'tag' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
       - name: Build
         run: |
-          cmake --preset release-static -DVCPKG_TARGET_TRIPLET=x64-windows-static \
-            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT//\\//}/scripts/buildsystems/vcpkg.cmake"
           cmake --build --preset release-static --parallel
           sha256sum "$FIM" | tee built.sha256
       - name: Check that it needs only DLLs of Windows
@@ -126,6 +159,7 @@ jobs:
     timeout-minutes: 60
     env:
       FIM: build/release-static/fim
+      FIM_TEST_SKIP_LARGE: ${{ github.event_name == 'pull_request' && '1' || '' }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -953,6 +953,7 @@ class CliTest(BaselineCases, ReportCases, SigningCases, unittest.TestCase):
             self.write(name, (bytes(range(251)) * (size // 251 + 1))[:size])
             self.check_against_reference(name)
 
+    @unittest.skipIf(os.environ.get("FIM_TEST_SKIP_LARGE"), "FIM_TEST_SKIP_LARGE is set")
     def test_large_sparse_file(self):
         # The end is lost if a 32-bit size or offset truncates the file.
         self.make_sparse("large", 5_000_000_000, start=b"start", end=b"end")
