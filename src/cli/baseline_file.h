@@ -65,7 +65,16 @@ char *fim_signature_path(const char *file);
 void fim_print_parse_error(const char *path, const char *kind, fim_status status,
                            const fim_baseline_error *error);
 
-/* Reads a whole regular file, and no link. The caller frees *data. */
+/*
+ * The largest baseline, checksum file or report that FIM reads, in bytes: 1 GiB. They are
+ * untrusted, and each is read into memory whole.
+ */
+#define FIM_MAX_FILE_SIZE ((size_t)1 << 30)
+
+/*
+ * Reads a whole regular file, and no link. Returns FIM_ERR_TOO_LARGE, without reading it, if it is
+ * larger than FIM_MAX_FILE_SIZE. The caller frees *data.
+ */
 fim_status fim_read_file(const char *path, char **data, size_t *size);
 
 /*

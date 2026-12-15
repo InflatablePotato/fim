@@ -29,13 +29,15 @@ static void free_input(export_input *input) {
 /* Prints the reason of a failure and returns the exit code. */
 static int load_input(const char *path, export_input *input) {
     *input = (export_input){.path = path};
-    fim_status status = fim_read_file(path, &input->data, &input->size);
-    if (status != FIM_OK) {
-        fim_print_message(path, fim_status_message(status));
-        return status == FIM_ERR_NO_MEMORY ? FIM_EXIT_IO : FIM_EXIT_BASELINE;
+    fim_baseline_file file;
+    int exit_code = fim_read_baseline_bytes(path, &file);
+    if (exit_code != FIM_EXIT_OK) {
+        return exit_code;
     }
+    input->data = file.data; /* now owned by input */
+    input->size = file.size;
     fim_baseline_error error = {0};
-    status = fim_report_recognise(input->data, input->size, &input->is_report);
+    fim_status status = fim_report_recognise(input->data, input->size, &input->is_report);
     if (status == FIM_OK) {
         status = input->is_report
                      ? fim_report_parse(input->data, input->size, &input->report, &error)
@@ -43,6 +45,10 @@ static int load_input(const char *path, export_input *input) {
     }
     if (status != FIM_OK) {
         fim_print_parse_error(path, input->is_report ? "report" : "baseline", status, &error);
+    } else if (input->is_report) {
+        /* What a report says about a signature is only a claim, which anyone can edit. */
+        input->report.old.signature = (fim_signature_info){0};
+        input->report.new.signature = (fim_signature_info){0};
     }
     return fim_status_exit_code(status);
 }

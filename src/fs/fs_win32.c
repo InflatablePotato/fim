@@ -27,9 +27,8 @@
 #include "crypto/sign.h"
 
 /* A file whose content is not stored locally, so that reading it starts a download. Windows shows
- * RECALL_ON_OPEN only in directory listings. */
-#define OFFLINE_ATTRIBUTES                                                                         \
-    (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+ * RECALL_ON_OPEN only in directory listings. SetFileAttributes cannot set these. */
+#define RECALL_ATTRIBUTES (FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
 
 #define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
@@ -45,6 +44,24 @@
 #define TAG_WSL_BLOCK_DEVICE 0x80000026UL
 #define TAG_CLOUD 0x9000001AUL
 #define TAG_CLOUD_VARIANTS 0x0000F000UL
+
+static bool is_cloud_tag(DWORD tag) {
+    return (tag & ~TAG_CLOUD_VARIANTS) == TAG_CLOUD;
+}
+
+/*
+ * Whether the content of an object is not stored locally. FILE_ATTRIBUTE_OFFLINE counts only with
+ * the reparse tag of a cloud file: whoever can write to a file can set that attribute (attrib +O),
+ * and FIM would then not read the file, so that a change could hide behind it. reparse_tag is
+ * ignored if the object is not a reparse point.
+ */
+static bool is_remote(DWORD attributes, DWORD reparse_tag) {
+    if ((attributes & RECALL_ATTRIBUTES) != 0) {
+        return true;
+    }
+    return (attributes & FILE_ATTRIBUTE_OFFLINE) != 0 &&
+           (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && is_cloud_tag(reparse_tag);
+}
 
 static fim_status status_from_win32(DWORD error) {
     switch (error) {
@@ -277,7 +294,7 @@ static fim_status classify_reparse_point(DWORD tag, DWORD attributes, fim_file_t
         *type = FIM_TYPE_SYMLINK;
         return FIM_OK;
     }
-    if ((tag & ~TAG_CLOUD_VARIANTS) == TAG_CLOUD) {
+    if (is_cloud_tag(tag)) {
         /* OneDrive and similar: ordinary content that the system fetches when it is read. */
         *type =
             (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? FIM_TYPE_DIRECTORY : FIM_TYPE_REGULAR;
@@ -450,9 +467,18 @@ static void read_owner(HANDLE object, char owner[FIM_SID_TEXT_SIZE]) {
     (void)CloseHandle(handle);
 }
 
+/*
+ * is_remote for an object that read_metadata has described. The only reparse points that it
+ * accepts as regular files or directories are cloud files.
+ */
+static bool metadata_is_remote(const fim_metadata *metadata) {
+    bool cloud = metadata->type == FIM_TYPE_REGULAR || metadata->type == FIM_TYPE_DIRECTORY;
+    return is_remote(metadata->attributes, cloud ? TAG_CLOUD : 0);
+}
+
 /* A cloud placeholder that will not be read is left alone, because any open could fetch it. */
 static void add_owner(HANDLE handle, const fim_open_options *options, fim_metadata *metadata) {
-    bool leave = !options->include_offline && (metadata->attributes & OFFLINE_ATTRIBUTES) != 0;
+    bool leave = !options->include_offline && metadata_is_remote(metadata);
     if (options->read_owner && !leave) {
         read_owner(handle, metadata->owner_sid);
     }
@@ -536,7 +562,7 @@ static fim_status open_content(const lookup *target, fim_node *node) {
 static bool is_offline_file(DWORD attributes, DWORD reparse_tag) {
     bool is_link =
         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsReparseTagNameSurrogate(reparse_tag);
-    return (attributes & OFFLINE_ATTRIBUTES) != 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+    return is_remote(attributes, reparse_tag) && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
            !is_link;
 }
 
@@ -576,7 +602,7 @@ fim_status fim_fs_open_at(const fim_node *parent, const char *name, const fim_op
     bool is_link;
     status = probe(&target, options, &node->metadata, &is_link, &node->link_target);
     if (status == FIM_OK && node->metadata.type == FIM_TYPE_REGULAR) {
-        node->was_offline = (node->metadata.attributes & OFFLINE_ATTRIBUTES) != 0;
+        node->was_offline = metadata_is_remote(&node->metadata);
         if (node->was_offline && !options->include_offline) {
             status = FIM_ERR_OFFLINE;
         }

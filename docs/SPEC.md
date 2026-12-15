@@ -259,12 +259,12 @@ Every line is checked, and the most serious code wins (section 7.3).
 - `--hash` takes one file and needs the algorithm prefix. A malformed value is a usage error. Digits can be upper case.
 - A line `<hex>  <filename>` does not name its algorithm: 64 digits mean SHA-256 and 128 mean SHA-512, unless `-a` is given. A BSD line whose algorithm is not that of `-a` is an invalid expected checksum.
 - File names are relative to the current directory, as in coreutils. A line that starts with `\` has `\\`, `\n` and `\r` escaped in its name. Empty lines and lines that start with `#` are ignored.
-- Absolute paths and `..` are allowed, because FIM only reads the files. On Windows, network and device paths are refused as invalid, because connecting to a server can reveal the user's credentials.
+- Absolute paths and `..` are allowed, because FIM only reads the files. On Windows, network and device paths are refused as invalid, because connecting to a server can reveal the user's credentials, and reading a device such as the console can wait for ever. A device path is also any path with a segment that Windows keeps for a device: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9` (also with a superscript ¹, ² or ³), `CONIN$` or `CONOUT$`, in any case, also with an extension or with dots or spaces after it, such as `nul.txt` or `dir\com1 .log`.
 - Links are inaccessible unless `--follow-symlinks` is given.
 - `--ignore-missing` leaves out files that do not exist. If that leaves nothing that could be checked, FIM exits 3.
 - A checksum file without any line that can be used is an error (exit 4).
 - With `--pubkey`, the checksum file must have a valid signature by that key in `<file>.sig`. The file is read once, the signature is verified over those bytes, and only then are the same bytes parsed. A signature that is missing, malformed, made with another key or does not match is exit code 5, and no file is checked. Without `--pubkey`, FIM warns if there is a signature that it did not check. `--pubkey` with `--hash` is a usage error.
-- A **signed** checksum file is read strictly, both by `sign` and by `verify --pubkey`. Every line must have a known algorithm, a digest of the right length and a bare file name: not empty, not `.` or `..`, and without `/`, `\`, `:` or NUL. Empty lines, comments and escaped names are not allowed. If any line breaks these rules, the whole file is rejected with exit code 4 and no file is checked.
+- A **signed** checksum file is read strictly, both by `sign` and by `verify --pubkey`. Every line must have a known algorithm, a digest of the right length and a bare file name: not empty, not `.` or `..`, without `/`, `\`, `:` or NUL, and not a name that Windows keeps for a device (see above), on every platform. Empty lines, comments and escaped names are not allowed. If any line breaks these rules, the whole file is rejected with exit code 4 and no file is checked.
 
 ### 4.5 Baseline comparison
 
@@ -306,7 +306,7 @@ Exclusions are stored in the baseline and reapplied by every scan. `options.excl
 - A report whose counts, conditions, warnings or exit code do not agree with its entries is invalid.
 - The output file has the permissions of a report (section 5.5), and is never the file that is being read.
 - As text, each stream of a baseline has a line of its own below its entry.
-- `export` does not verify signatures, and shows `not checked`.
+- `export` does not verify signatures, and shows `not checked` for every baseline and report, whatever a report says about its signatures: anyone can edit that.
 
 ## 5. Security architecture
 
@@ -343,7 +343,7 @@ Design:
 - `check-sig` verifies the signature of either kind, and does not parse the signed file.
 - **A key has one purpose.** The key that signs FIM's releases signs only their `SHA256SUMS`, never a baseline. Users who sign both baselines and checksum files should use a key for each, so that a signature of one kind can never stand for the other.
 - The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL; anything else, or no terminal and neither option, is a usage error. `keygen --no-passphrase` writes an unencrypted key.
-- FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
+- FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), on macOS also through an access control list entry for anyone but the owner or the user that allows reading, writing, running, or changing the permissions or the owner, or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
 - On POSIX, the private key has mode 600. The public key and the signature have mode 644, whatever the umask is, so that other accounts can verify; the baseline itself stays readable only by its owner (section 4.2). On Windows, only the user can read the private key, and the other files inherit the permissions of their directory.
 - A wrong passphrase is exit code 5. An encrypted key that is damaged can look the same. A key that cannot be used for another reason, such as its permissions or its type, is exit code 3.
 
@@ -355,12 +355,13 @@ Hashing and signing are different operations: a hash identifies content; a signa
 - POSIX traversal uses `openat`, `fstatat` and `O_NOFOLLOW` relative to an open directory handle, so a path swapped mid-scan cannot redirect FIM.
 - Windows traversal opens each entry relative to its open parent directory with `NtCreateFile` and `FILE_OPEN_REPARSE_POINT`, the equivalent of `openat` with `O_NOFOLLOW`. The Win32 function `CreateFileW` accepts only paths, and `FILE_FLAG_OPEN_REPARSE_POINT` protects only the last part of a path, so a parent directory swapped for a junction mid-scan could redirect FIM. An open relative to a handle looks up no parent again.
 - On Windows, symbolic links, junctions and other name-surrogate reparse points are recorded as links. Any other reparse point, such as a deduplicated file, is a per-file error, because its content cannot be read reliably.
-- Cloud-storage files are ordinary files, but one whose content is not stored locally (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN` or `FILE_ATTRIBUTE_OFFLINE`) is not read, because that would download it. FIM reports `[SKIP]` with "cloud placeholder, not downloaded". `--include-offline` reads such files anyway.
+- Cloud-storage files are ordinary files, but one whose content is not stored locally (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN`, or `FILE_ATTRIBUTE_OFFLINE` together with the reparse tag of a cloud file) is not read, because that would download it. `FILE_ATTRIBUTE_OFFLINE` alone does not count, because whoever can write to a file can set it (`attrib +O`) to hide a change: such a file is read like any other. FIM reports `[SKIP]` with "cloud placeholder, not downloaded". `--include-offline` reads such files anyway.
 - On Linux, files on proc, sysfs, debugfs, tracefs, cgroup (v1 and v2), securityfs, configfs, bpf, pstore and efivarfs are not read: the kernel or the firmware provides their content, so a digest says nothing about files on a disk. **Reading some of them also has side effects**: for example, reading `trace_pipe` in tracefs removes the trace data that it returns, so FIM would change the system that it inspects. FIM therefore finds the filesystem with `fstatfs` on an `O_PATH` handle, before it opens the file, and checks again after opening. It reports `[SKIP]` with "pseudo-filesystem", even for a file that it could not have opened.
 - When a link is followed, the target shown is the path of the open content handle (`/proc/self/fd`, `F_GETPATH`, `GetFinalPathNameByHandleW`), never the text of the link, so it always names the file that was hashed.
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
 - Paths read from a baseline are validated: no absolute paths, no `..` segments, no NUL bytes. A baseline is untrusted input.
+- A baseline, checksum file or report is read into memory whole, so FIM refuses one larger than 1 GiB before reading it. This is a baseline error (exit code 4). Signatures, keys and passphrase files are limited to 64 KiB.
 
 ### 5.3 Hashing files that change (TOCTOU)
 
@@ -1005,8 +1006,9 @@ fim/
 - Modification times have platform-dependent precision.
 - On Windows, other programs cannot write to, rename or delete a file while FIM is hashing it (section 5.3).
 - Alternate data streams of the scanned root are not recorded, and `hash` and `verify` ignore streams (section 5.4).
-- FIM has no list of revoked keys. On macOS it does not check the access control list of a private key.
-- Release binaries have no paid code signature (section 14.1). Their release key is a secret of GitHub Actions, so whoever controls the repository can sign a release.
+- FIM has no list of revoked keys.
+- Release binaries have no paid code signature (section 14.1). Their release key is a secret of GitHub Actions, so whoever controls the repository can sign a release. The environment that holds it must require the maintainer's approval for each run (docs/releasing.md).
+- A name in an unsigned checksum file can pass through a link to a directory, which FIM follows like any program; only a link as the last part of the name is refused. On Windows such a link can lead to a network share, which reveals the user's credentials to the server.
 
 ### 15.2 Future possibilities
 

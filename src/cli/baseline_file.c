@@ -84,7 +84,7 @@ static fim_status read_file(const char *path, const read_options *options, char 
 }
 
 fim_status fim_read_file(const char *path, char **data, size_t *size) {
-    return read_file(path, &(read_options){.limit = SIZE_MAX - 1}, data, size);
+    return read_file(path, &(read_options){.limit = FIM_MAX_FILE_SIZE}, data, size);
 }
 
 static fim_status read_small_file(const char *path, char **data, size_t *size) {
@@ -211,7 +211,9 @@ int fim_read_baseline_bytes(const char *path, fim_baseline_file *file) {
     *file = (fim_baseline_file){.path = path};
     fim_status status = fim_read_file(path, &file->data, &file->size);
     if (status != FIM_OK) {
-        fim_print_message(path, fim_status_message(status));
+        fim_print_message(path, status == FIM_ERR_TOO_LARGE
+                                    ? "larger than 1 GiB, the most that FIM reads"
+                                    : fim_status_message(status));
         return status == FIM_ERR_NO_MEMORY ? FIM_EXIT_IO : FIM_EXIT_BASELINE;
     }
     return FIM_EXIT_OK;

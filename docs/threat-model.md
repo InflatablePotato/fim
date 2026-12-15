@@ -49,6 +49,8 @@ Baselines, signatures, reports and checksum files can come from an attacker. FIM
 - verifies before it parses, so that with `--pubkey` an attacker without the private key cannot reach the
   baseline parser
 - accepts only what it fully understands. Unknown and duplicate fields are errors
+- refuses a baseline, checksum file or report larger than 1 GiB, and a signature or key larger than 64 KiB,
+  before reading it, so that a huge or sparse file cannot use up the memory
 - rejects paths that are absolute, contain `..` or a NUL byte, or would mean something else on Windows
 - escapes control characters in names, so that a file name cannot write to your terminal
 - reads a signed checksum file in the same way, and accepts in it only file names without a path

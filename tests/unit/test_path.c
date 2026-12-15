@@ -126,6 +126,27 @@ static void test_validate(void) {
     CHECK(fim_path_validate("a\0b", 3, false) == FIM_ERR_INVALID_PATH);
 }
 
+static void test_device_names(void) {
+    static const char *const devices[] = {
+        "CON",        "con",        "Con.txt", "PRN",         "aux.tar.gz",  "NUL",
+        "nul.",       "NUL...",     "nul ",    "NUL . .",     "nul .txt",    "COM1",
+        "com9.log",   "LPT1",       "lpt5.",   "COM\xC2\xB9", "lpt\xC2\xB2", "LPT\xC2\xB3.x",
+        "CONIN$",     "conout$.x",  "dir/CON", "CON/file",    "a\\nul",      "C:con",
+        "nul:stream", "a/b/com3.c",
+    };
+    for (size_t i = 0; i < COUNT(devices); i++) {
+        CHECK(fim_path_has_device_name(devices[i]));
+    }
+    static const char *const names[] = {
+        "",         "CONS", "icon", "con_x", "xcon",        "COM",   "COM0",
+        "COM10",    "LPT",  "lpt0", "COMA",  "COM\xC2\xB4", "CONIN", "CONOUT",
+        "AUXX.txt", ".con", " con", "a/b",   "nul_dir/x",   "con-1", "readme.CON",
+    };
+    for (size_t i = 0; i < COUNT(names); i++) {
+        CHECK(!fim_path_has_device_name(names[i]));
+    }
+}
+
 static void test_join(void) {
     static const char *const cases[][3] = {
         {"", "a", "a"}, {"a", "b", "a/b"}, {"a/", "b", "a/b"}, {"/", "a", "/a"}};
@@ -142,6 +163,7 @@ int main(void) {
     test_encode();
     test_same_display();
     test_validate();
+    test_device_names();
     test_join();
     return TEST_RESULT();
 }

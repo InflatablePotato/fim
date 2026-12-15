@@ -152,6 +152,10 @@ static void test_signed(void) {
         H64 "  .\\file",            /* the same on Windows */
         H64 "  C:file",             /* another directory on Windows */
         H64 "  file:stream",        /* not the main content on Windows */
+        H64 "  CON",                /* a device on Windows */
+        H64 "  nul.txt",            /* also with an extension */
+        H64 "  com1. ",             /* and with dots and spaces after it */
+        H64 "  CONOUT$",            /* the console */
         "\\" H64 "  a\\nb",         /* escapes */
         "\\" H64 "  file",          /* an escape that changes nothing */
         "SHA256 (dir/file) = " H64, /* tagged */

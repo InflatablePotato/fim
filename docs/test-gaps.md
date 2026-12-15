@@ -8,7 +8,8 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Object replaced between classifying and opening it | Windows | `test_race_stress` covers this instant on Linux and macOS. Windows cannot atomically replace a name that is open, so only the races at fixed points are tested there. |
 | Deduplicated files | Windows | They must be reported as errors. CI has none. |
 | Downloading a cloud placeholder | Windows | `--include-offline` must download and hash it. `test_cloud_placeholder` has no provider to deliver the content, so it checks only that FIM tries. |
-| `FILE_ATTRIBUTE_RECALL_ON_OPEN` | Windows | Programs cannot set it on a test file. The other two attributes are tested. If a followed link leads to such a file, FIM cannot recognise it. |
+| `FILE_ATTRIBUTE_RECALL_ON_OPEN`, and `FILE_ATTRIBUTE_OFFLINE` with a cloud reparse tag | Windows | Programs cannot set either on a test file. Placeholders are tested only as the Cloud Files API makes them, and those tests are skipped where it is not available. `test_offline_attribute_alone`, `_in_baseline` and `_at_scan` check that the offline attribute alone does not make a placeholder. If a followed link leads to a file with `RECALL_ON_OPEN`, FIM cannot recognise it. |
+| A file that becomes a placeholder after a baseline, or stops being one | Windows | Only made-up entries in `unit.compare` check these, because the tests cannot turn a file into a placeholder or back. |
 | Names that are not valid Unicode | macOS | The filesystem does not allow them. `unit.path` and `test_same_display_in_edited_report` check their encoding. |
 | Pseudo-filesystems | Linux | `test_pseudo_filesystems` checks one file on each that is mounted, readable and not empty, and prints which. Ordinary users cannot read debugfs, tracefs and bpf, so CI also runs it as root. pstore and configfs are usually empty. |
 | Failed write of a baseline | Windows | `test_failed_write_keeps_old_baseline` limits the size of files, which Windows cannot do. |
@@ -25,6 +26,5 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |
 | Passphrase from the terminal | Windows | Python cannot create a console there, so `test_passphrase_from_terminal` and `test_interrupted_passphrase` run only on Linux and macOS. Nothing tests `CONIN$`. |
 | Keys on a filesystem without permissions | All | FIM must refuse them. The tests change the permissions of files instead. |
-| Access control lists of private keys | macOS | FIM does not check them, only the mode. |
 | Interoperability with the `openssl` tool | macOS, Windows | `test_openssl_understands_fim` and the reverse run only on Linux. `unit.signature` checks the vectors of RFC 8032 everywhere. |
 | Streams that change while they are hashed | Windows | `test_stream_open_for_writing` covers a writer that has the stream open. A list that changes between its two readings is not tested. |

@@ -19,7 +19,8 @@ Choose a long random passphrase.
 A repository secret can be read by a workflow on any branch. The environment can be used only by tags `vX.Y.Z`,
 and only the job *Sign* uses it. Make the environment first, with this rule (under *Settings*, *Environments*,
 *Deployment branches and tags*: *Selected branches and tags*, a rule of type *Tag* with the pattern `v*.*.*`, and
-no branch). Then set the secrets in it. The second command asks for the passphrase, so that it does not end up
+no branch), and under *Deployment protection rules* tick *Required reviewers* and add yourself. Leave *Prevent
+self-review* off if you are the only maintainer, or no release could be signed. Then set the secrets in it. The second command asks for the passphrase, so that it does not end up
 in the history of your shell:
 
 ```
@@ -46,7 +47,8 @@ docs/verify-download.md. `scripts/check-release-key.sh` prints it and checks tho
    git push origin v0.9.0
    ```
 
-3. Wait for the workflow *Release*. It stops if the tag is not the version, is not on `main`, if any test fails, if
+3. Wait for the workflow *Release*, and approve the job *Sign* when it asks (*Review deployments*). Approve it only
+   for a tag that you pushed yourself. It stops if the tag is not the version, is not on `main`, if any test fails, if
    a program needs an unexpected library, or if the secret key is not the published one.
 4. Open the draft. It must have four archives, `SHA256SUMS`, `SHA256SUMS.sig` and `fim-release.pub`.
 5. Follow [verify-download.md](verify-download.md) with these files, on a computer other than GitHub's.
@@ -59,15 +61,17 @@ have seen.
 ## What protects the secrets
 
 - They are secrets of the environment `release`, which only tags `vX.Y.Z` may use, and only the job *Sign* uses
-  it. Within that job only one step, *Sign SHA256SUMS*, can see them. The jobs that build and test cannot.
+  it. The environment requires a reviewer, so the job waits until you approve it. Within that job only one step,
+  *Sign SHA256SUMS*, can see them. The jobs that build and test cannot.
 - The key is written to a directory that only this user can read, and deleted as soon as it has been used.
 - The passphrase goes to `fim` through `--passphrase-env`. Neither secret is ever an argument or printed.
 - Pull requests get no secrets. They rehearse `scripts/sign-release.sh` with a key that is thrown away.
 - Every action is pinned to a commit.
 
 The workflow starts only for tags `vX.Y.Z` and cannot be started by hand. Anyone who can push such a tag, or
-change the workflow on `main` and tag that, can still use the key. A ruleset that lets only you make tags `v*`
-closes that.
+change the workflow on `main` and tag that, can start it, but the key is used only once you approve the job *Sign*.
+Look at what the tag points to before you do. A ruleset that lets only you make tags `v*` also keeps others from
+starting it. Whoever controls your GitHub account can still do both.
 
 ## If the key is lost or stolen
 

@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <membership.h>
+#include <sys/acl.h>
 #include <sys/attr.h>
 #include <sys/param.h>
 #endif
@@ -552,12 +554,89 @@ fim_status fim_fs_open_stream(const fim_node *node, const char *name, fim_node *
     return FIM_ERR_NOT_FOUND;
 }
 
+#ifdef __APPLE__
+/*
+ * Whether an entry of an access control list gives someone what group or other bits in the mode
+ * would, or lets them change who may.
+ */
+static bool grants_access(acl_entry_t entry, bool *grants) {
+    acl_tag_t tag;
+    acl_permset_t permissions;
+    if (acl_get_tag_type(entry, &tag) != 0 || acl_get_permset(entry, &permissions) != 0) {
+        return false;
+    }
+    *grants = false;
+    if (tag != ACL_EXTENDED_ALLOW) {
+        return true;
+    }
+    /* What the mode would show, and changing the permissions or the owner. */
+    static const acl_perm_t risky[] = {ACL_READ_DATA, ACL_WRITE_DATA,     ACL_APPEND_DATA,
+                                       ACL_EXECUTE,   ACL_WRITE_SECURITY, ACL_CHANGE_OWNER};
+    for (size_t i = 0; i < sizeof risky / sizeof risky[0]; i++) {
+        int found = acl_get_perm_np(permissions, risky[i]);
+        if (found < 0) {
+            return false;
+        }
+        *grants = *grants || found == 1;
+    }
+    return true;
+}
+
+/* Whether an entry names the owner of the file or the current user, and no group. */
+static bool is_owner_entry(acl_entry_t entry, uid_t owner, bool *is_owner) {
+    guid_t *who = acl_get_qualifier(entry);
+    if (who == NULL) {
+        return false;
+    }
+    id_t id;
+    int type;
+    *is_owner = mbr_uuid_to_id(who->g_guid, &id, &type) == 0 && type == ID_TYPE_UID &&
+                (id == owner || id == geteuid());
+    (void)acl_free(who);
+    return true;
+}
+
+/*
+ * The mode does not tell everything on macOS: an access control list can let others read the file
+ * (chmod +a). Each entry that allows reading, writing or running it, or changing the permissions
+ * or the owner, must name the owner or the current user.
+ */
+static fim_status check_acl(int fd, uid_t owner) {
+    acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (acl == NULL) {
+        return errno == ENOENT ? FIM_OK : status_from_errno(errno); /* ENOENT: there is none */
+    }
+    fim_status status = FIM_OK;
+    acl_entry_t entry;
+    for (int which = ACL_FIRST_ENTRY; status == FIM_OK && acl_get_entry(acl, which, &entry) == 0;
+         which = ACL_NEXT_ENTRY) {
+        bool grants = false;
+        bool is_owner = false;
+        if (!grants_access(entry, &grants) ||
+            (grants && !is_owner_entry(entry, owner, &is_owner))) {
+            status = status_from_errno(errno);
+        } else if (grants && !is_owner) {
+            status = FIM_ERR_KEY_EXPOSED;
+        }
+    }
+    (void)acl_free(acl);
+    return status;
+}
+#endif
+
 fim_status fim_fs_check_private(const fim_node *node) {
     struct stat info;
     if (fstat((int)node->handle, &info) != 0) {
         return status_from_errno(errno);
     }
-    return (info.st_mode & (S_IRWXG | S_IRWXO)) == 0 ? FIM_OK : FIM_ERR_KEY_EXPOSED;
+    if ((info.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+        return FIM_ERR_KEY_EXPOSED;
+    }
+#ifdef __APPLE__
+    return check_acl((int)node->handle, info.st_uid);
+#else
+    return FIM_OK;
+#endif
 }
 
 struct fim_output {

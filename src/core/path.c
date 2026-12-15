@@ -327,3 +327,62 @@ fim_status fim_path_validate(const char *path, size_t length, bool windows) {
     }
     return FIM_OK;
 }
+
+static bool equals_ignoring_case(const char *text, size_t length, const char *upper) {
+    for (size_t i = 0; i < length; i++) {
+        char c = text[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (upper[i] == '\0' || c != upper[i]) {
+            return false;
+        }
+    }
+    return upper[length] == '\0';
+}
+
+/* "1" to "9", or a superscript 1, 2 or 3 in UTF-8. */
+static bool is_port_number(const char *text, size_t length) {
+    if (length == 1) {
+        return text[0] >= '1' && text[0] <= '9';
+    }
+    return length == 2 && (unsigned char)text[0] == 0xC2 &&
+           ((unsigned char)text[1] == 0xB9 || (unsigned char)text[1] == 0xB2 ||
+            (unsigned char)text[1] == 0xB3);
+}
+
+static bool is_device_segment(const char *segment, size_t length) {
+    /* Windows ignores everything from the first dot, and spaces before it. */
+    size_t end = 0;
+    while (end < length && segment[end] != '.') {
+        end++;
+    }
+    while (end > 0 && segment[end - 1] == ' ') {
+        end--;
+    }
+    static const char *const names[] = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (equals_ignoring_case(segment, end, names[i])) {
+            return true;
+        }
+    }
+    return end > 3 &&
+           (equals_ignoring_case(segment, 3, "COM") || equals_ignoring_case(segment, 3, "LPT")) &&
+           is_port_number(segment + 3, end - 3);
+}
+
+bool fim_path_has_device_name(const char *path) {
+    size_t start = 0;
+    for (size_t i = 0;; i++) {
+        char c = path[i];
+        if (c == '\0' || c == '/' || c == '\\' || c == ':') {
+            if (is_device_segment(path + start, i - start)) {
+                return true;
+            }
+            if (c == '\0') {
+                return false;
+            }
+            start = i + 1;
+        }
+    }
+}

@@ -588,6 +588,28 @@ class ReportCases:
                 code, stdout, stderr = self.run_fim("verify", "--checksum-file", name)
                 self.assertEqual((code, stdout, stderr), (4, "", f"fim: {name}: {message}\n"))
 
+    def test_input_size_limit(self):
+        """A baseline, checksum file or report larger than 1 GiB is refused before it is read."""
+        path = self.path("big")
+        with open(path, "xb"):
+            pass
+        if WINDOWS:  # so that the file takes no space; it works without, only slower
+            subprocess.run(["fsutil", "sparse", "setflag", path], capture_output=True, check=False)
+        with open(path, "r+b") as file:
+            file.truncate((1 << 30) + 1)
+        message = "fim: big: larger than 1 GiB, the most that FIM reads\n"
+        for args in (
+            ["info", "big"],
+            ["scan", "-b", "big"],
+            ["diff", "big", "big"],
+            ["export", "big"],
+            ["verify", "--checksum-file", "big"],
+            ["sign", "big", "--key", "missing.key"],
+        ):
+            with self.subTest(args=args):
+                code, stdout, stderr = self.run_fim(*args)
+                self.assertEqual((code, stdout, stderr), (4, "", message))
+
     def test_verify_paths(self):
         """Names are relative to the current directory, and can lead anywhere on this computer."""
         self.mkdir("sub")
@@ -608,6 +630,20 @@ class ReportCases:
                 shown = name.replace("\\", "\\\\")
                 line = f"{shown}: Invalid expected checksum (line 1, network or device path)"
                 self.verify([line], 4, checksums=f"{digest}  {name}\n")
+
+    @unittest.skipUnless(WINDOWS, "only Windows opens a device for a name such as CON")
+    def test_verify_device_names(self):
+        """Reading CON or CONIN$ would wait for the keyboard, so these never get opened."""
+        self.mkdir("dir")
+        digest = sha256(b"content")[7:]
+        names = ["CON", "nul.txt", "Aux..", "com1 .log", "CONIN$", "conout$", "lpt¹",
+                 "dir\\PRN", "dir/lpt9.txt", "C:con"]
+        lines = [
+            f"{name.replace(chr(92), chr(92) * 2)}: Invalid expected checksum "
+            f"(line {number}, network or device path)"
+            for number, name in enumerate(names, 1)
+        ]
+        self.verify(lines, 4, checksums="".join(f"{digest}  {name}\n" for name in names))
 
     def test_verify_link(self):
         self.write("file", b"content")
@@ -1047,6 +1083,7 @@ class ReportCases:
         report = self.load("report.json")
         self.assertTrue(text.startswith("Report of:   fim scan\nStarted:     "), text)
         self.assertIn(f"\nHost:        {report['host']}\n", text)
+        stdout = stdout.replace("Signature:   none", "Signature:   not checked")  # not looked for
         self.assertTrue(text.endswith("\n\n" + stdout), text)  # as if it had just been printed
 
         rows = self.export_csv("report.json")
@@ -1192,6 +1229,24 @@ class ReportCases:
                 self.assertEqual((code, stdout), (4, ""))
                 self.assertIn("fim: edited.json: invalid report: ", stderr)
         self.export_bytes("report.json")  # what the edits started from is valid
+
+    def test_export_forged_signature(self):
+        """A report's claim of a valid signature is never repeated: export verifies nothing."""
+        corpus = os.path.join(os.path.dirname(__file__), "..", "fuzz", "corpus", "reports")
+        fingerprint = "sha256:" + "ab" * 32
+        for name in ("scan.json", "diff.json"):
+            with self.subTest(name=name):
+                with open(os.path.join(corpus, name), encoding="utf-8") as file:
+                    report = json.load(file)
+                sides = ["baseline"] if report["command"] == "scan" else ["baseline", "new_baseline"]
+                for side in sides:
+                    report[side].update(signature="valid", key_fingerprint=fingerprint)
+                self.save(report, "forged.json")
+                text = self.export_bytes("forged.json").decode("utf-8")
+                self.assertEqual(text.count("Signature:   not checked\n"), len(sides), text)
+                self.assertNotIn("valid (key", text)
+                with open(self.path("forged.json"), "rb") as file:  # JSON stays the original
+                    self.assertEqual(self.export_bytes("forged.json", "-f", "json"), file.read())
 
     # JSON of hash and info
 

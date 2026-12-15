@@ -9,6 +9,7 @@
 #include "cli/output.h"
 #include "cli/terminal.h"
 #include "core/hash_file.h"
+#include "core/path.h"
 #include "reporting/text.h"
 #include "verification/checksum_file.h"
 
@@ -86,11 +87,15 @@ static fim_status hash_path(fim_hasher *hasher, const char *path, const fim_open
 
 /*
  * A checksum file is untrusted. On Windows, opening a path on a server sends it the user's
- * credentials, and the same form of path names devices.
+ * credentials, and the same form of path names devices. So does a name such as "CON" or "nul.txt"
+ * in any directory: reading the console would wait for input.
  */
 static bool is_refused_path(const char *path) {
-    return fim_fs_platform() == FIM_PLATFORM_WINDOWS && (path[0] == '\\' || path[0] == '/') &&
-           (path[1] == '\\' || path[1] == '/');
+    if (fim_fs_platform() != FIM_PLATFORM_WINDOWS) {
+        return false;
+    }
+    return ((path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')) ||
+           fim_path_has_device_name(path);
 }
 
 /* Fails only if the command cannot continue. */
