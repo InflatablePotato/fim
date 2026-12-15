@@ -187,6 +187,8 @@ jobs:
           fi
       - name: Test on Apple silicon
         run: ctest --preset release-static --output-on-failure
+      - name: Test the Intel half under Rosetta
+        run: scripts/test-macos-slice.sh x86_64 "$FIM" build/release-static
       - name: Show why tests were skipped
         if: always()
         run: grep -h "\.\.\. skipped" build/release-static/Testing/Temporary/LastTest.log || true
@@ -194,8 +196,14 @@ jobs:
         run: |
           shasum -a 256 -c built.sha256
           scripts/package.py "$FIM" macos-universal dist
-          tar -czf test-programs.tar.gz -C build/release-static tests/walk_probe \
-            $(cd build/release-static && ls tests/test_* tests/replay_* | grep -v '\.')
+          programs=(tests/walk_probe)
+          for program in build/release-static/tests/test_* build/release-static/tests/replay_*; do
+            case $program in
+            *.*) ;; # not a program, such as a file that CTest made
+            *) programs+=("${program#build/release-static/}") ;;
+            esac
+          done
+          tar -czf test-programs.tar.gz -C build/release-static "${programs[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos-universal
@@ -209,9 +217,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # On a real Intel Mac, which costs many minutes in a private repository. Pull requests test the
+  # same half under Rosetta instead. A release needs this job, so no draft is made without it.
   macos-intel:
     name: macOS universal on Intel
     needs: macos
+    if: github.event_name != 'pull_request'
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
@@ -231,14 +242,7 @@ jobs:
           test "$(uname -m)" = x86_64
           tar -xzf programs/test-programs.tar.gz -C programs
           tar -xzf dist/fim-*.tar.gz --strip-components 1 -C programs
-          for program in programs/tests/test_*; do
-            echo "$program"
-            "$program"
-          done
-          for name in baseline checksums reports signature; do
-            "programs/tests/replay_$name" tests/fuzz/corpus/"$name"/*
-          done
-          python3 tests/integration/test_cli.py --fim programs/fim --probe programs/tests/walk_probe
+          scripts/test-macos-slice.sh x86_64 programs/fim programs
 
   # The script of the real release, with a key that is made here and thrown away.
   rehearse:
