@@ -43,6 +43,10 @@ static int load_input(const char *path, export_input *input) {
     }
     if (status != FIM_OK) {
         fim_print_parse_error(path, input->is_report ? "report" : "baseline", status, &error);
+    } else if (input->is_report) {
+        /* What a report says about a signature is only a claim, which anyone can edit. */
+        input->report.old.signature = (fim_signature_info){0};
+        input->report.new.signature = (fim_signature_info){0};
     }
     return fim_status_exit_code(status);
 }

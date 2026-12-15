@@ -415,8 +415,9 @@ class SigningCases:
         report = self.run_json("scan", "-b", "base.fim", *key, "--report", "report.json")
         self.assertEqual(report["baseline"]["signature"], "valid")
         self.assertEqual(report["baseline"]["key_fingerprint"], fingerprint)
-        text = self.export_bytes("report.json").decode("utf-8")
-        self.assertIn(valid, text)
+        text = self.export_bytes("report.json").decode("utf-8")  # verifies nothing
+        self.assertIn("\nSignature:   not checked\n", text)
+        self.assertNotIn(valid, text)
 
         self.write("root/new", b"new")
         self.scan(["[NEW]  new"], 1, *key)

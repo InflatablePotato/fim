@@ -1047,6 +1047,7 @@ class ReportCases:
         report = self.load("report.json")
         self.assertTrue(text.startswith("Report of:   fim scan\nStarted:     "), text)
         self.assertIn(f"\nHost:        {report['host']}\n", text)
+        stdout = stdout.replace("Signature:   none", "Signature:   not checked")  # not looked for
         self.assertTrue(text.endswith("\n\n" + stdout), text)  # as if it had just been printed
 
         rows = self.export_csv("report.json")
@@ -1192,6 +1193,24 @@ class ReportCases:
                 self.assertEqual((code, stdout), (4, ""))
                 self.assertIn("fim: edited.json: invalid report: ", stderr)
         self.export_bytes("report.json")  # what the edits started from is valid
+
+    def test_export_forged_signature(self):
+        """A report's claim of a valid signature is never repeated: export verifies nothing."""
+        corpus = os.path.join(os.path.dirname(__file__), "..", "fuzz", "corpus", "reports")
+        fingerprint = "sha256:" + "ab" * 32
+        for name in ("scan.json", "diff.json"):
+            with self.subTest(name=name):
+                with open(os.path.join(corpus, name), encoding="utf-8") as file:
+                    report = json.load(file)
+                sides = ["baseline"] if report["command"] == "scan" else ["baseline", "new_baseline"]
+                for side in sides:
+                    report[side].update(signature="valid", key_fingerprint=fingerprint)
+                self.save(report, "forged.json")
+                text = self.export_bytes("forged.json").decode("utf-8")
+                self.assertEqual(text.count("Signature:   not checked\n"), len(sides), text)
+                self.assertNotIn("valid (key", text)
+                with open(self.path("forged.json"), "rb") as file:  # JSON stays the original
+                    self.assertEqual(self.export_bytes("forged.json", "-f", "json"), file.read())
 
     # JSON of hash and info
 

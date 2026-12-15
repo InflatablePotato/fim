@@ -306,7 +306,7 @@ Exclusions are stored in the baseline and reapplied by every scan. `options.excl
 - A report whose counts, conditions, warnings or exit code do not agree with its entries is invalid.
 - The output file has the permissions of a report (section 5.5), and is never the file that is being read.
 - As text, each stream of a baseline has a line of its own below its entry.
-- `export` does not verify signatures, and shows `not checked`.
+- `export` does not verify signatures, and shows `not checked` for every baseline and report, whatever a report says about its signatures: anyone can edit that.
 
 ## 5. Security architecture
 
