@@ -812,7 +812,7 @@ FIM must stay lightweight on directories of 500,000+ files: memory use grows wit
 
 ### 10.1 Concurrency
 
-Scanning is single-threaded. Milestone 6a measures large trees and documents the numbers in `docs/benchmarks.md`. Multithreaded hashing is added only if they show that I/O is not already the bottleneck, and only after a separate decision. Output order stays sorted regardless of thread count.
+Scanning is single-threaded. Milestone 6a measured large trees (`docs/benchmarks.md`): on an NVMe drive, several readers are up to ten times faster. Multithreaded hashing therefore gets a milestone of its own after v0.9.0. Its default number of threads must be conservative, because several readers can make a spinning disk slower than one. Output order stays sorted regardless of thread count.
 
 ## 11. Out of scope
 
@@ -846,6 +846,7 @@ Six milestones, each ending in a working build on Linux, Windows and macOS. Secu
 6. **Milestone 6 — Release.**
    - **6a — Beta release.** License; static release builds; a release workflow with signed checksums and build provenance; `SECURITY.md`; benchmarks on large trees; full documentation. Deliverable: FIM v0.9.0, a beta.
    - **6b — Friendly mode.** To be specified before it starts.
+   - **Multithreaded hashing.** After v0.9.0, in a milestone of its own (section 10.1).
 
 FIM v1.0 follows later, once the beta has been used in practice. It has no date and is not part of Milestone 6.
 
