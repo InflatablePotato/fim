@@ -361,6 +361,7 @@ Hashing and signing are different operations: a hash identifies content; a signa
 - Device files, sockets, FIFOs and other special objects are recorded by type and never opened for reading.
 - FIM does not cross filesystem boundaries unless `--cross-mounts` is given.
 - Paths read from a baseline are validated: no absolute paths, no `..` segments, no NUL bytes. A baseline is untrusted input.
+- A baseline, checksum file or report is read into memory whole, so FIM refuses one larger than 1 GiB before reading it. This is a baseline error (exit code 4). Signatures, keys and passphrase files are limited to 64 KiB.
 
 ### 5.3 Hashing files that change (TOCTOU)
 

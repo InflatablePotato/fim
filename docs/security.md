@@ -114,6 +114,9 @@ or verify, give it access to the baseline yourself, for example with `chgrp` and
 | Public key | SubjectPublicKeyInfo in PEM |
 | Fingerprint | SHA-256 of the public key in DER |
 
+FIM refuses a baseline or checksum file larger than 1 GiB, and a signature, key or passphrase file larger than
+64 KiB, before it reads them (exit code 4 for a baseline or checksum file).
+
 FIM does not read a configuration file of OpenSSL, because such a file can load code into FIM. This also means
 that FIM does not follow a system-wide setting for FIPS mode.
 

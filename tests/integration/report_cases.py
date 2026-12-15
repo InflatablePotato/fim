@@ -588,6 +588,28 @@ class ReportCases:
                 code, stdout, stderr = self.run_fim("verify", "--checksum-file", name)
                 self.assertEqual((code, stdout, stderr), (4, "", f"fim: {name}: {message}\n"))
 
+    def test_input_size_limit(self):
+        """A baseline, checksum file or report larger than 1 GiB is refused before it is read."""
+        path = self.path("big")
+        with open(path, "xb"):
+            pass
+        if WINDOWS:  # so that the file takes no space; it works without, only slower
+            subprocess.run(["fsutil", "sparse", "setflag", path], capture_output=True, check=False)
+        with open(path, "r+b") as file:
+            file.truncate((1 << 30) + 1)
+        message = "fim: big: larger than 1 GiB, the most that FIM reads\n"
+        for args in (
+            ["info", "big"],
+            ["scan", "-b", "big"],
+            ["diff", "big", "big"],
+            ["export", "big"],
+            ["verify", "--checksum-file", "big"],
+            ["sign", "big", "--key", "missing.key"],
+        ):
+            with self.subTest(args=args):
+                code, stdout, stderr = self.run_fim(*args)
+                self.assertEqual((code, stdout, stderr), (4, "", message))
+
     def test_verify_paths(self):
         """Names are relative to the current directory, and can lead anywhere on this computer."""
         self.mkdir("sub")
