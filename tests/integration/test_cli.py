@@ -153,6 +153,17 @@ class CliTest(BaselineCases, ReportCases, SigningCases, unittest.TestCase):
             file.write(content)
         return sha256(content)
 
+    def make_sparse(self, name, size, start=b"", end=b"\0"):
+        """Makes a file of size bytes that uses almost no disk space. On Windows, extending a file by
+        truncating it writes all the zeros, so the file is extended by writing its end instead."""
+        self.write(name, start)
+        if WINDOWS:  # elsewhere, files are sparse by themselves
+            self.run_tool("fsutil", "sparse", "setflag", self.path(name))
+        with open(self.path(name), "r+b") as file:
+            file.seek(size - len(end))
+            file.write(end)
+        self.assertEqual(os.path.getsize(self.path(name)), size)
+
     def mkdir(self, *names):
         for name in names:
             os.mkdir(self.path(name))
@@ -943,14 +954,8 @@ class CliTest(BaselineCases, ReportCases, SigningCases, unittest.TestCase):
             self.check_against_reference(name)
 
     def test_large_sparse_file(self):
-        self.write("large", b"start")
-        if WINDOWS:  # elsewhere, extending a file makes it sparse automatically
-            self.run_tool("fsutil", "sparse", "setflag", self.path("large"))
-        with open(self.path("large"), "r+b") as file:
-            file.truncate(5_000_000_000)
-            file.seek(-3, os.SEEK_END)
-            file.write(b"end")  # lost if a 32-bit size or offset truncates the file
-        self.assertEqual(os.path.getsize(self.path("large")), 5_000_000_000)
+        # The end is lost if a 32-bit size or offset truncates the file.
+        self.make_sparse("large", 5_000_000_000, start=b"start", end=b"end")
         # Sizes do not depend on the algorithm, so the slowest one is left out.
         self.check_against_reference("large", timeout=300, algorithms=("sha256", "sha512"))
 
