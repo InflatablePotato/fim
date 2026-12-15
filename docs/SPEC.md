@@ -343,7 +343,7 @@ Design:
 - `check-sig` verifies the signature of either kind, and does not parse the signed file.
 - **A key has one purpose.** The key that signs FIM's releases signs only their `SHA256SUMS`, never a baseline. Users who sign both baselines and checksum files should use a key for each, so that a signature of one kind can never stand for the other.
 - The passphrase is read from the terminal without echo, from a file (`--passphrase-file`) or from an environment variable (`--passphrase-env`), and is never accepted as an argument. One line end at the end of the file is ignored. It has 1 to 1024 bytes of UTF-8 without NUL; anything else, or no terminal and neither option, is a usage error. `keygen --no-passphrase` writes an unencrypted key.
-- FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
+- FIM refuses to read a private key or a passphrase file whose permissions allow group or other access (POSIX), on macOS also through an access control list entry for anyone but the owner or the user that allows reading, writing, running, or changing the permissions or the owner, or that accounts other than the user, the owner of the file, SYSTEM and Administrators can read (Windows access control list). A filesystem without permissions is refused too.
 - On POSIX, the private key has mode 600. The public key and the signature have mode 644, whatever the umask is, so that other accounts can verify; the baseline itself stays readable only by its owner (section 4.2). On Windows, only the user can read the private key, and the other files inherit the permissions of their directory.
 - A wrong passphrase is exit code 5. An encrypted key that is damaged can look the same. A key that cannot be used for another reason, such as its permissions or its type, is exit code 3.
 
@@ -1006,8 +1006,9 @@ fim/
 - Modification times have platform-dependent precision.
 - On Windows, other programs cannot write to, rename or delete a file while FIM is hashing it (section 5.3).
 - Alternate data streams of the scanned root are not recorded, and `hash` and `verify` ignore streams (section 5.4).
-- FIM has no list of revoked keys. On macOS it does not check the access control list of a private key.
-- Release binaries have no paid code signature (section 14.1). Their release key is a secret of GitHub Actions, so whoever controls the repository can sign a release.
+- FIM has no list of revoked keys.
+- Release binaries have no paid code signature (section 14.1). Their release key is a secret of GitHub Actions, so whoever controls the repository can sign a release. The environment that holds it must require the maintainer's approval for each run (docs/releasing.md).
+- A name in an unsigned checksum file can pass through a link to a directory, which FIM follows like any program; only a link as the last part of the name is refused. On Windows such a link can lead to a network share, which reveals the user's credentials to the server.
 
 ### 15.2 Future possibilities
 

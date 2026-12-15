@@ -16,8 +16,9 @@ import unittest
 
 if os.name != "nt":
     import pty
+    import pwd
 
-from baseline_cases import LINUX, WINDOWS
+from baseline_cases import LINUX, MACOS, WINDOWS
 
 PASSPHRASE = "correct horse é"
 NO_SIGNATURE = "there is no signature, and --pubkey requires one"
@@ -325,6 +326,26 @@ class SigningCases:
         self.run_tool("icacls", self.path("signing.key"), "/grant", "*S-1-5-32-545:(WDAC)")
         code, _, stderr = self.run_fim("sign", "base.fim", "--key", "signing.key", "--force")
         self.assertEqual((code, stderr), (3, f"fim: signing.key: {self.EXPOSED}\n"))
+
+    @unittest.skipUnless(MACOS, "only macOS has chmod +a")
+    def test_access_control_list_of_secrets(self):
+        """The mode does not tell everything on macOS: an ACL can let others read the key."""
+        self.make_tree()
+        self.init()
+        self.keygen()
+        path = self.path("signing.key")
+        me = pwd.getpwuid(os.getuid()).pw_name
+        for rule in ("everyone allow read", "staff allow read", "everyone allow write",
+                     "everyone allow writesecurity", "everyone allow chown"):
+            with self.subTest(rule=rule):
+                self.run_tool("chmod", "+a", rule, path)
+                code, _, stderr = self.run_fim("sign", "base.fim", "--key", "signing.key")
+                self.assertEqual((code, stderr), (3, f"fim: signing.key: {self.EXPOSED}\n"))
+                self.run_tool("chmod", "-N", path)  # removes the whole list
+        self.run_tool("chmod", "+a", "everyone deny read", path)
+        self.run_tool("chmod", "+a", "everyone allow readattr", path)
+        self.run_tool("chmod", "+a", f"user:{me} allow read", path)
+        self.sign()
 
     # sign
 

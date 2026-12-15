@@ -55,6 +55,13 @@ $ fim sign SHA256SUMS --key publishing.key
 $ fim verify --checksum-file SHA256SUMS --pubkey publishing.pub
 ```
 
+A signed checksum file may contain only bare file names, which `verify` looks for in the current directory. An
+unsigned one can name any path. FIM refuses a link as the last part of a name, but like any program it follows a
+link to a directory in the middle of one, such as `dir` in `dir/file`. On Windows, such a link can lead to a
+network share, and Windows then sends the server your credentials. FIM refuses names that start with `\\` or `//`,
+but it cannot see where a link in the middle leads before Windows has connected. Run `verify` on an unsigned
+checksum file only where nobody else can create links, or sign it.
+
 **Use each key for one purpose.** Sign checksum files with another key than baselines, so that a signature of one
 kind can never stand for the other. The key of FIM's own releases signs only their `SHA256SUMS`, never a baseline.
 
@@ -99,7 +106,8 @@ FIM refuses a private key or passphrase file that others can read:
 It also refuses symbolic links, as for every file that it reads.
 
 - A FAT or exFAT drive has no permissions. On Linux, mount it with `umask=077`. On Windows, use NTFS for the drive.
-- On macOS, FIM checks the mode but not access control lists. `ls -le` shows them.
+- On macOS, FIM also checks the access control list, which `ls -le` shows. Its entries may allow reading,
+  writing, running, or changing the permissions or the owner, only to you. `chmod -N signing.key` removes the list.
 
 On Linux and macOS, `fim keygen` gives the private key mode 600. The public key and signatures get mode 644, so that
 other accounts can verify. Baselines list names and owners, so only you can read them. To let another account scan
@@ -130,6 +138,13 @@ openssl pkeyutl -verify -rawin -pubin -inkey signing.pub -in etc.fim -sigfile ra
 
 FIM also accepts Ed25519 keys made by `openssl genpkey`. With an encrypted key from there, note that OpenSSL 3
 uses only 2,048 iterations unless told otherwise.
+
+## Releases of FIM
+
+FIM's own release key is a secret of the environment `release` on GitHub, which only tags `vX.Y.Z` may use. That
+environment must also require a reviewer (*Settings*, *Environments*, `release`, *Required reviewers*): then a
+pushed tag alone cannot sign anything, and each signing job waits until the maintainer approves it.
+[releasing.md](releasing.md) describes the setup.
 
 ## If a key is lost or stolen
 

@@ -26,6 +26,5 @@ Behaviour that FIM implements but that the test suite does not check on every pl
 | Errors while reading attributes | Linux | `ENODATA` and `ENOTSUP` are tested, the second only in CI. Nothing is known that makes `fgetxattr` fail in another way in a test. |
 | Passphrase from the terminal | Windows | Python cannot create a console there, so `test_passphrase_from_terminal` and `test_interrupted_passphrase` run only on Linux and macOS. Nothing tests `CONIN$`. |
 | Keys on a filesystem without permissions | All | FIM must refuse them. The tests change the permissions of files instead. |
-| Access control lists of private keys | macOS | FIM does not check them, only the mode. |
 | Interoperability with the `openssl` tool | macOS, Windows | `test_openssl_understands_fim` and the reverse run only on Linux. `unit.signature` checks the vectors of RFC 8032 everywhere. |
 | Streams that change while they are hashed | Windows | `test_stream_open_for_writing` covers a writer that has the stream open. A list that changes between its two readings is not tested. |
