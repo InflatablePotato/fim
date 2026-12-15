@@ -342,7 +342,8 @@ class SigningCases:
                 code, _, stderr = self.run_fim("sign", "base.fim", "--key", "signing.key")
                 self.assertEqual((code, stderr), (3, f"fim: signing.key: {self.EXPOSED}\n"))
                 self.run_tool("chmod", "-N", path)  # removes the whole list
-        self.run_tool("chmod", "+a", "everyone deny read", path)
+        # Not "deny read": macOS puts deny entries first, so that would keep the owner out as well.
+        self.run_tool("chmod", "+a", "everyone deny write", path)
         self.run_tool("chmod", "+a", "everyone allow readattr", path)
         self.run_tool("chmod", "+a", f"user:{me} allow read", path)
         self.sign()
