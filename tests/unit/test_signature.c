@@ -25,6 +25,7 @@ static const struct {
      "YpHWV97sJAJIJ+acOr4BowzlSKKEdDpEXjaA19taw6wY/5tTjRbykK5n92CYTcZZSnwV6XFu0o3AJ77O6h7ECg=="},
 };
 
+/* A key made only for this test, which protects nothing (.gitleaks.toml allows it). */
 static const char x25519_private[] =
     "-----BEGIN PRIVATE KEY-----\n"
     "MC4CAQAwBQYDK2VuBCIEIMB73bNJSXxeXhVhKcrVE4fBFZaKDpdThyhBFroL0LJn\n"
@@ -145,7 +146,8 @@ static void test_other_keys(void) {
     CHECK(read_private(pem("EC PRIVATE KEY", vectors[0].private_key), NULL, &key) == FIM_ERR_KEY);
     CHECK(read_private(pem("ENCRYPTED PRIVATE KEY", vectors[0].private_key), "x", &key) ==
           FIM_ERR_KEY);
-    /* An old format, for which OpenSSL would ask for a passphrase itself. */
+    /* An old format, for which OpenSSL would ask for a passphrase itself. Not a key, only test
+     * data. */
     CHECK(read_private("-----BEGIN PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
                        "DEK-Info: AES-256-CBC,00000000000000000000000000000000\n\n"
                        "AAAAAAAAAAAAAAAAAAAAAA==\n-----END PRIVATE KEY-----\n",

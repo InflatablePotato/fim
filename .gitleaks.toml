@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Configuration of gitleaks (https://github.com/gitleaks/gitleaks), version 8.25 or later. All of its
+# own rules apply, with one exception.
+[extend]
+useDefault = true
+
+# Test-only keys. tests/unit/test_signature.c needs a private key of the wrong type (X25519) and a
+# PEM block in an old encrypted format, to show that FIM refuses them. Both were made for that test
+# alone and protect nothing; the second is not even a key. Only these exact texts, in that file,
+# are allowed, so a key anywhere else, or another key in that file, is still found.
+#
+# A global allowlist would skip the whole file, whatever else it says, so this one applies only to
+# the rule that finds private keys.
+[[allowlists]]
+description = "Test-only keys of tests/unit/test_signature.c"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^tests/unit/test_signature\.c$''']
+regexes = [
+  '''MC4CAQAwBQYDK2VuBCIEIMB73bNJSXxeXhVhKcrVE4fBFZaKDpdThyhBFroL0LJn''',
+  '''DEK-Info: AES-256-CBC,0{32}\\n''',
+]
+regexTarget = "match"
