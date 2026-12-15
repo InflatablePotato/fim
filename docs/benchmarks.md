@@ -45,9 +45,25 @@ instead of faster.
 | `hash`, small files, not in memory | 44.4 s | 37.1 s |
 | `hash`, large files, in memory | 5.6 s | 5.6 s |
 
-FIM allocates a buffer of 64 KiB for every file. The allocator of musl gives it back to the system each time, and
-`strace` shows about two calls of `mmap` and `munmap` for every file. glibc keeps it. Using one buffer again for all
-files should remove most of this difference, without threads.
+FIM allocated a buffer of 64 KiB for every file. The allocator of musl gives it back to the system each time, and
+`strace` shows about two calls of `mmap` and `munmap` for every file. glibc keeps it.
+
+## One buffer for all files
+
+Since then, a command allocates the buffer once and uses it for every file. Before and after, with glibc, on the
+same tree:
+
+| | Before | After |
+| --- | --- | --- |
+| `hash`, small files, in memory | 11.7 s | 12.0 s |
+| `init`, small files, in memory | 12.4 s | 12.2 s |
+| `hash`, small files, not in memory | 37.8 s | 37.3 s |
+| `hash`, large files, in memory | 5.7 s | 5.7 s |
+
+- With glibc nothing changes, as expected: it never gave the buffer back. Differences are within the spread.
+- Both programs print the same 500,003 digests, and `fim diff` between their baselines finds no difference.
+- **musl not yet measured.** This computer cannot build it (no Docker), so the numbers follow from the release
+  program that CI builds.
 
 ## What threads could gain
 
