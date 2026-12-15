@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 name: CI
 
-# Pull requests skip the slowest tests and fuzz only briefly. Pushes to master, the nightly run and
+# Pull requests skip the slowest tests and fuzz only briefly. Pushes to main, the nightly run and
 # a run by hand do everything.
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [main]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:

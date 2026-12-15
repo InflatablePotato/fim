@@ -37,7 +37,7 @@ docs/verify-download.md. `scripts/check-release-key.sh` prints it and checks tho
 
 ## Steps
 
-1. Set the version in `CMakeLists.txt`, update the documents, and merge to `master` when CI has passed. Run the
+1. Set the version in `CMakeLists.txt`, update the documents, and merge to `main` when CI has passed. Run the
    workflow *Release build* by hand if the pull request did not.
 2. Tag that commit, and push the tag:
 
@@ -46,7 +46,7 @@ docs/verify-download.md. `scripts/check-release-key.sh` prints it and checks tho
    git push origin v0.9.0
    ```
 
-3. Wait for the workflow *Release*. It stops if the tag is not the version, is not on `master`, if any test fails, if
+3. Wait for the workflow *Release*. It stops if the tag is not the version, is not on `main`, if any test fails, if
    a program needs an unexpected library, or if the secret key is not the published one.
 4. Open the draft. It must have four archives, `SHA256SUMS`, `SHA256SUMS.sig` and `fim-release.pub`.
 5. Follow [verify-download.md](verify-download.md) with these files, on a computer other than GitHub's.
@@ -66,7 +66,7 @@ have seen.
 - Every action is pinned to a commit.
 
 The workflow starts only for tags `vX.Y.Z` and cannot be started by hand. Anyone who can push such a tag, or
-change the workflow on `master` and tag that, can still use the key. A ruleset that lets only you make tags `v*`
+change the workflow on `main` and tag that, can still use the key. A ruleset that lets only you make tags `v*`
 closes that.
 
 ## If the key is lost or stolen
