@@ -67,7 +67,7 @@ Never do this with a program that you have not verified.
 The key that signs the releases has this fingerprint:
 
 ```
-RELEASE KEY: not made yet
+sha256:047b33a11d65910855167ff9bd62f0466e6cdeae40523764584661c867bda7fc
 ```
 
 ## Quick start

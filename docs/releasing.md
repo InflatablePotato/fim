@@ -32,8 +32,8 @@ Check with `gh secret list` that the repository itself has no secrets of these n
 Keep a copy of `fim-release.key` and the passphrase offline, in two different places. GitHub does not show secrets
 again, and a lost key cannot be recovered.
 
-Commit the public key as `docs/fim-release.pub`, and put its fingerprint where README.md, SECURITY.md and
-docs/verify-download.md have `RELEASE KEY`. `scripts/check-release-key.sh` checks this, also in CI.
+Commit the public key as `docs/fim-release.pub`, and put its fingerprint into README.md, SECURITY.md and
+docs/verify-download.md. `scripts/check-release-key.sh` prints it and checks those three, also in CI.
 
 ## Steps
 

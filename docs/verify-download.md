@@ -52,7 +52,7 @@ Get the key **from the repository, not from the release**, so that it comes from
 [docs/fim-release.pub](fim-release.pub). Its fingerprint must be
 
 ```
-RELEASE KEY: not made yet
+sha256:047b33a11d65910855167ff9bd62f0466e6cdeae40523764584661c867bda7fc
 ```
 
 Compare it with what this prints:
