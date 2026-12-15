@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/path.h"
+
 static size_t count_hex(const char *text, size_t length) {
     size_t i = 0;
     while (i < length &&
@@ -229,9 +231,14 @@ fim_status fim_checksums_parse(const char *data, size_t size, const fim_algorith
     return FIM_OK;
 }
 
-/* ':' is there for Windows, where "C:name" is in another directory and "name:x" is a stream. */
+/*
+ * ':' is there for Windows, where "C:name" is in another directory and "name:x" is a stream, and
+ * so are device names such as "CON" or "nul.txt", which open a device in any directory. They are
+ * refused everywhere, because a signed file can be checked on Windows.
+ */
 static bool is_bare_name(const char *name) {
-    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && strpbrk(name, "/\\:") == NULL;
+    return strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && strpbrk(name, "/\\:") == NULL &&
+           !fim_path_has_device_name(name);
 }
 
 fim_status fim_checksums_parse_signed(const char *data, size_t size, const fim_algorithm *algorithm,

@@ -65,4 +65,12 @@ bool fim_path_is_text(const char *path);
  */
 fim_status fim_path_validate(const char *path, size_t length, bool windows);
 
+/*
+ * Tells whether a segment of path, separated by "/", "\" or ":", is a name that Windows keeps for a
+ * device, also with an extension or with trailing dots or spaces: CON, PRN, AUX, NUL, COM1 to COM9,
+ * LPT1 to LPT9 (also with a superscript 1, 2 or 3), CONIN$ and CONOUT$, in any case. Win32 opens
+ * the device for such a name, in whatever directory.
+ */
+bool fim_path_has_device_name(const char *path);
+
 #endif

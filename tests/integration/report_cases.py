@@ -631,6 +631,20 @@ class ReportCases:
                 line = f"{shown}: Invalid expected checksum (line 1, network or device path)"
                 self.verify([line], 4, checksums=f"{digest}  {name}\n")
 
+    @unittest.skipUnless(WINDOWS, "only Windows opens a device for a name such as CON")
+    def test_verify_device_names(self):
+        """Reading CON or CONIN$ would wait for the keyboard, so these never get opened."""
+        self.mkdir("dir")
+        digest = sha256(b"content")[7:]
+        names = ["CON", "nul.txt", "Aux..", "com1 .log", "CONIN$", "conout$", "lpt¹",
+                 "dir\\PRN", "dir/lpt9.txt", "C:con"]
+        lines = [
+            f"{name.replace(chr(92), chr(92) * 2)}: Invalid expected checksum "
+            f"(line {number}, network or device path)"
+            for number, name in enumerate(names, 1)
+        ]
+        self.verify(lines, 4, checksums="".join(f"{digest}  {name}\n" for name in names))
+
     def test_verify_link(self):
         self.write("file", b"content")
         self.symlink("file", "link")

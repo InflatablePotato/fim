@@ -259,12 +259,12 @@ Every line is checked, and the most serious code wins (section 7.3).
 - `--hash` takes one file and needs the algorithm prefix. A malformed value is a usage error. Digits can be upper case.
 - A line `<hex>  <filename>` does not name its algorithm: 64 digits mean SHA-256 and 128 mean SHA-512, unless `-a` is given. A BSD line whose algorithm is not that of `-a` is an invalid expected checksum.
 - File names are relative to the current directory, as in coreutils. A line that starts with `\` has `\\`, `\n` and `\r` escaped in its name. Empty lines and lines that start with `#` are ignored.
-- Absolute paths and `..` are allowed, because FIM only reads the files. On Windows, network and device paths are refused as invalid, because connecting to a server can reveal the user's credentials.
+- Absolute paths and `..` are allowed, because FIM only reads the files. On Windows, network and device paths are refused as invalid, because connecting to a server can reveal the user's credentials, and reading a device such as the console can wait for ever. A device path is also any path with a segment that Windows keeps for a device: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9` (also with a superscript ¹, ² or ³), `CONIN$` or `CONOUT$`, in any case, also with an extension or with dots or spaces after it, such as `nul.txt` or `dir\com1 .log`.
 - Links are inaccessible unless `--follow-symlinks` is given.
 - `--ignore-missing` leaves out files that do not exist. If that leaves nothing that could be checked, FIM exits 3.
 - A checksum file without any line that can be used is an error (exit 4).
 - With `--pubkey`, the checksum file must have a valid signature by that key in `<file>.sig`. The file is read once, the signature is verified over those bytes, and only then are the same bytes parsed. A signature that is missing, malformed, made with another key or does not match is exit code 5, and no file is checked. Without `--pubkey`, FIM warns if there is a signature that it did not check. `--pubkey` with `--hash` is a usage error.
-- A **signed** checksum file is read strictly, both by `sign` and by `verify --pubkey`. Every line must have a known algorithm, a digest of the right length and a bare file name: not empty, not `.` or `..`, and without `/`, `\`, `:` or NUL. Empty lines, comments and escaped names are not allowed. If any line breaks these rules, the whole file is rejected with exit code 4 and no file is checked.
+- A **signed** checksum file is read strictly, both by `sign` and by `verify --pubkey`. Every line must have a known algorithm, a digest of the right length and a bare file name: not empty, not `.` or `..`, without `/`, `\`, `:` or NUL, and not a name that Windows keeps for a device (see above), on every platform. Empty lines, comments and escaped names are not allowed. If any line breaks these rules, the whole file is rejected with exit code 4 and no file is checked.
 
 ### 4.5 Baseline comparison
 
